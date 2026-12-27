@@ -302,6 +302,7 @@ jobs:
         env:
           HOST_CACHE_AUDIT_SCRIPT: ${{ inputs.host_cache_audit_script }}
         run: |
+          $global:LASTEXITCODE = 0
           & $env:HOST_CACHE_AUDIT_SCRIPT
           if ($LASTEXITCODE -ne 0) { throw "Host cache Authenticode verification failed." }
 
