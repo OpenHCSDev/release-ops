@@ -1,0 +1,170 @@
+name: Combine Matrix Coverage Artifacts
+
+on:
+  workflow_call:
+    inputs:
+      release_ops_ref:
+        description: "Immutable 40-char commit SHA of OpenHCSDev/release-ops"
+        required: false
+        default: "main"
+        type: string
+      source_workflow_file:
+        description: "Workflow filename producing coverage-* artifacts when triggered via workflow_dispatch"
+        required: false
+        default: "integration-tests.yml"
+        type: string
+      artifact_prefix:
+        description: "Prefix of uploaded matrix coverage artifacts"
+        required: false
+        default: "coverage-"
+        type: string
+      project_title:
+        description: "Human-readable project name for report README"
+        required: false
+        default: ""
+        type: string
+      output_artifact_name:
+        description: "Artifact name uploaded with combined HTML, XML, and SVG badge"
+        required: false
+        default: "combined-coverage-report"
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  combine:
+    runs-on: ubuntu-latest
+    if: ${{ github.event.workflow_run.conclusion == 'success' || github.event_name == 'workflow_dispatch' }}
+    steps:
+      - name: Checkout target commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.head_sha || github.sha }}
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+
+      - name: Install coverage tools
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install "coverage[toml]" "genbadge[coverage]"
+
+      - name: Download coverage artifacts from triggering workflow run
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          SOURCE_WORKFLOW_FILE: ${{ inputs.source_workflow_file }}
+          ARTIFACT_PREFIX: ${{ inputs.artifact_prefix }}
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+            const { execFileSync } = require('child_process');
+
+            let runId;
+            if (context.eventName === 'workflow_run') {
+              runId = context.payload.workflow_run.id;
+            } else if (context.eventName === 'workflow_dispatch') {
+              const runs = await github.rest.actions.listWorkflowRuns({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                workflow_id: process.env.SOURCE_WORKFLOW_FILE,
+                per_page: 100,
+                status: 'success',
+              });
+              const matchingRun = runs.data.workflow_runs.find(
+                run => run.head_sha === context.sha
+              );
+              if (matchingRun === undefined) {
+                throw new Error(`No successful ${process.env.SOURCE_WORKFLOW_FILE} run found for ${context.sha}`);
+              }
+              runId = matchingRun.id;
+            } else {
+              throw new Error(`Unsupported event type: ${context.eventName}`);
+            }
+
+            const artifacts = await github.paginate(github.rest.actions.listWorkflowRunArtifacts, {
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              run_id: runId,
+              per_page: 100,
+            });
+            const prefix = process.env.ARTIFACT_PREFIX;
+            const coverageArtifacts = artifacts.filter(a => a.name.startsWith(prefix));
+            if (coverageArtifacts.length === 0) {
+              throw new Error(`Workflow run ${runId} produced no '${prefix}*' artifacts`);
+            }
+
+            const coverageDir = 'coverage-reports';
+            fs.mkdirSync(coverageDir, { recursive: true });
+            for (const artifact of coverageArtifacts) {
+              const download = await github.rest.actions.downloadArtifact({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                artifact_id: artifact.id,
+                archive_format: 'zip',
+              });
+              const zipPath = path.join(coverageDir, `${artifact.name}.zip`);
+              fs.writeFileSync(zipPath, Buffer.from(download.data));
+              const artifactDir = path.join(coverageDir, artifact.name);
+              fs.mkdirSync(artifactDir, { recursive: true });
+              execFileSync('unzip', ['-q', zipPath, '-d', artifactDir]);
+              fs.unlinkSync(zipPath);
+            }
+
+      - name: Combine coverage files and render HTML, XML, and badge
+        env:
+          PROJECT_TITLE: ${{ inputs.project_title }}
+        run: |
+          mkdir -p site .github/badges
+          mapfile -d '' coverage_files < <(
+            find coverage-reports -name ".coverage*" -type f -print0
+          )
+          if [[ "${#coverage_files[@]}" -eq 0 ]]; then
+            echo "Coverage artifacts contained no .coverage* data files" >&2
+            exit 1
+          fi
+          coverage combine --keep "${coverage_files[@]}"
+          coverage report --fail-under=1
+          coverage xml -o coverage.xml
+          coverage html -d site/coverage
+          genbadge coverage -i coverage.xml -o .github/badges/coverage.svg -n "coverage report"
+
+          title="${PROJECT_TITLE:-${GITHUB_REPOSITORY#*/}}"
+          cat > site/index.html << 'HTML'
+          <!DOCTYPE html>
+          <html>
+            <head>
+              <meta http-equiv="refresh" content="0; url=./coverage/">
+              <title>Redirecting to coverage report...</title>
+            </head>
+            <body>
+              <p>Redirecting to coverage report... <a href="./coverage/">Click here if not redirected</a></p>
+            </body>
+          </html>
+          HTML
+
+          generated_at=$(date -u +'%Y-%m-%dT%H:%M:%SZ')
+          cat > site/README.md << EOF_MD
+          # ${title} Code Coverage Reports
+
+          Combined code coverage report for [${GITHUB_REPOSITORY}](https://github.com/${GITHUB_REPOSITORY}).
+
+          - [Coverage Report](./coverage/)
+
+          Last updated: ${generated_at}
+          EOF_MD
+
+      - name: Upload combined coverage report artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ inputs.output_artifact_name }}
+          path: |
+            site
+            coverage.xml
+            .github/badges/coverage.svg
+          if-no-files-found: error
+          retention-days: 14

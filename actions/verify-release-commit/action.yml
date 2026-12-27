@@ -1,0 +1,89 @@
+name: "Verify Immutable Release Commit"
+description: "Validate annotated v* release tag, exact-commit CI evidence, and first-party dependency pins"
+
+inputs:
+  release_version:
+    description: "Explicit release version for workflow_dispatch runs; empty uses GITHUB_REF_NAME on tag push"
+    required: false
+    default: ""
+  required_workflows:
+    description: "JSON array of workflow names/files that must be green on the release commit"
+    required: false
+    default: '["CI"]'
+  wait_seconds:
+    description: "Maximum seconds to wait for in-flight required workflow runs on the release commit"
+    required: false
+    default: "2700"
+  github_token:
+    description: "GitHub token with actions:read permission to inspect workflow runs"
+    required: true
+
+outputs:
+  release_sha:
+    description: "Verified 40-char commit SHA dereferenced from the annotated release tag"
+    value: ${{ steps.tag.outputs.release_sha }}
+  release_tag:
+    description: "Verified annotated release tag (v<version>)"
+    value: ${{ steps.tag.outputs.release_tag }}
+  release_version:
+    description: "Verified PEP 440 version string (<version>)"
+    value: ${{ steps.tag.outputs.release_version }}
+  owner_override:
+    description: "Whether Release-Gate: owner-override was declared in the annotated tag message"
+    value: ${{ steps.tag.outputs.owner_override }}
+  dependency_pins:
+    description: "JSON mapping of exact first-party submodule dependency pins (empty when repo has no external/* submodules)"
+    value: ${{ steps.pins.outputs.dependency_pins }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Install release-ops CLI from pinned action checkout
+      shell: bash
+      run: |
+        python -m pip install --quiet "${{ github.action_path }}/../.."
+
+    - name: Verify checked-out annotated release tag
+      id: tag
+      shell: bash
+      env:
+        INPUT_RELEASE_VERSION: ${{ inputs.release_version }}
+      run: |
+        release-ops verify-tag \
+          --release-version "$INPUT_RELEASE_VERSION" \
+          --github-output "$GITHUB_OUTPUT"
+
+    - name: Prove exact-commit CI workflow evidence
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github_token }}
+        RELEASE_SHA: ${{ steps.tag.outputs.release_sha }}
+        OWNER_OVERRIDE: ${{ steps.tag.outputs.owner_override }}
+        REQUIRED_WORKFLOWS: ${{ inputs.required_workflows }}
+        WAIT_SECONDS: ${{ inputs.wait_seconds }}
+      run: |
+        if [[ "$OWNER_OVERRIDE" == "true" ]]; then
+          echo "::warning::Owner override declared in annotated tag: skipping exact-commit CI gate check."
+        else
+          release-ops readiness \
+            --repository "$GITHUB_REPOSITORY" \
+            --commit "$RELEASE_SHA" \
+            --workflows "$REQUIRED_WORKFLOWS" \
+            --wait-seconds "$WAIT_SECONDS"
+        fi
+
+    - name: Resolve first-party submodule dependency pins
+      id: pins
+      shell: bash
+      run: |
+        pins=$(release-ops pin-deps resolve)
+        if [[ "$pins" != "{}" ]]; then
+          printf '%s\n' "$pins"
+          {
+            echo "dependency_pins<<RELEASE_OPS_PINS"
+            printf '%s\n' "$pins"
+            echo "RELEASE_OPS_PINS"
+          } >> "$GITHUB_OUTPUT"
+        else
+          echo "dependency_pins=" >> "$GITHUB_OUTPUT"
+        fi

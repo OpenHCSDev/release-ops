@@ -1,0 +1,35 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "release-ops"
+dynamic = ["version"]
+description = "Shared typed release tooling, structural guardrails, and composable CI/CD workflows for OpenHCSDev"
+readme = "README.md"
+requires-python = ">=3.11"
+license = {text = "MIT"}
+authors = [{name = "Tristan Simas", email = "tristan.simas@mail.mcgill.ca"}]
+dependencies = [
+    "packaging>=24.0",
+    "PyYAML>=6.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "build>=1.2",
+    "pytest>=8.0",
+    "twine>=6.0",
+]
+
+[project.scripts]
+release-ops = "release_ops.cli:main"
+
+[tool.hatch.version]
+path = "src/release_ops/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/release_ops"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

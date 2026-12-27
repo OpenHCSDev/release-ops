@@ -1,0 +1,106 @@
+name: Pytest Coverage and GitHub Pages Deployment
+
+on:
+  workflow_call:
+    inputs:
+      release_ops_ref:
+        description: "Immutable 40-char commit SHA of OpenHCSDev/release-ops"
+        required: false
+        default: "main"
+        type: string
+      package_import_name:
+        description: "Python import module name measured by pytest-cov"
+        required: true
+        type: string
+      python_version:
+        description: "Python version used for running coverage"
+        required: false
+        default: "3.12"
+        type: string
+      install_extras:
+        description: "Optional package extras for test dependencies"
+        required: false
+        default: "dev"
+        type: string
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  test-and-deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: ${{ inputs.python_version }}
+
+      - name: Install package and coverage badge tooling
+        env:
+          INSTALL_EXTRAS: ${{ inputs.install_extras }}
+        run: |
+          python -m pip install --upgrade pip
+          if [[ -n "$INSTALL_EXTRAS" ]]; then
+            python -m pip install -e ".[${INSTALL_EXTRAS}]"
+          else
+            python -m pip install -e . pytest pytest-cov
+          fi
+          python -m pip install "genbadge[coverage]"
+
+      - name: Execute pytest with coverage and render site
+        env:
+          PACKAGE_IMPORT_NAME: ${{ inputs.package_import_name }}
+        run: |
+          mkdir -p site
+          python -m pytest -o addopts="" \
+            --cov="$PACKAGE_IMPORT_NAME" \
+            --cov-report=xml \
+            --cov-report=html:site/coverage \
+            tests/
+          genbadge coverage -i coverage.xml -o site/coverage.svg -n "coverage report"
+
+          cat > site/index.html << 'HTML'
+          <!DOCTYPE html>
+          <html>
+            <head>
+              <meta http-equiv="refresh" content="0; url=./coverage/">
+              <title>Redirecting to coverage report...</title>
+            </head>
+            <body>
+              <p>Redirecting to coverage report... <a href="./coverage/">Click here if not redirected</a></p>
+            </body>
+          </html>
+          HTML
+
+          repo_name="${GITHUB_REPOSITORY#*/}"
+          generated_at=$(date -u +'%Y-%m-%dT%H:%M:%SZ')
+          cat > site/README.md << EOF_MD
+          # ${repo_name} Code Coverage Reports
+
+          Automated code coverage report for [${GITHUB_REPOSITORY}](https://github.com/${GITHUB_REPOSITORY}).
+
+          - [Coverage Report](./coverage/)
+
+          Last updated: ${generated_at}
+          EOF_MD
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: "site"
+          retention-days: 1
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        timeout-minutes: 10

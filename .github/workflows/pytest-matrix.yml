@@ -1,0 +1,141 @@
+name: Pytest Boundary Matrix and Wheel Validation
+
+on:
+  workflow_call:
+    inputs:
+      release_ops_ref:
+        description: "Immutable 40-char commit SHA of OpenHCSDev/release-ops"
+        required: false
+        default: "main"
+        type: string
+      linux_python_versions:
+        description: "JSON array of Python versions tested on ubuntu-latest"
+        required: false
+        default: '["3.11", "3.12", "3.13"]'
+        type: string
+      cross_os_python_version:
+        description: "Python version tested on windows-latest and macos-latest"
+        required: false
+        default: "3.12"
+        type: string
+      install_extras:
+        description: "Optional package extras to install (e.g. 'dev')"
+        required: false
+        default: "dev"
+        type: string
+      pytest_args:
+        description: "Arguments passed to python -m pytest"
+        required: false
+        default: "tests/"
+        type: string
+      quality_commands:
+        description: "Optional newline-separated lint/typecheck commands executed on ubuntu-latest"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  linux-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ${{ fromJSON(inputs.linux_python_versions) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install package and test dependencies
+        env:
+          INSTALL_EXTRAS: ${{ inputs.install_extras }}
+        run: |
+          python -m pip install --upgrade pip
+          if [[ -n "$INSTALL_EXTRAS" ]]; then
+            python -m pip install -e ".[${INSTALL_EXTRAS}]"
+          else
+            python -m pip install -e . pytest
+          fi
+
+      - name: Run pytest
+        env:
+          PYTEST_ARGS: ${{ inputs.pytest_args }}
+        run: |
+          read -r -a args <<< "$PYTEST_ARGS"
+          python -m pytest -o addopts="" "${args[@]}"
+
+  cross-os-tests:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: ${{ inputs.cross_os_python_version }}
+
+      - name: Install package and run pytest
+        shell: bash
+        env:
+          INSTALL_EXTRAS: ${{ inputs.install_extras }}
+          PYTEST_ARGS: ${{ inputs.pytest_args }}
+        run: |
+          python -m pip install --upgrade pip
+          if [[ -n "$INSTALL_EXTRAS" ]]; then
+            python -m pip install -e ".[${INSTALL_EXTRAS}]"
+          else
+            python -m pip install -e . pytest
+          fi
+          read -r -a args <<< "$PYTEST_ARGS"
+          python -m pytest -o addopts="" "${args[@]}"
+
+  package-and-quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: ${{ inputs.cross_os_python_version }}
+
+      - name: Install package, build tools, and release-ops
+        env:
+          INSTALL_EXTRAS: ${{ inputs.install_extras }}
+          RELEASE_OPS_REF: ${{ inputs.release_ops_ref }}
+        run: |
+          python -m pip install --upgrade pip build twine
+          if [[ "$GITHUB_REPOSITORY" == "OpenHCSDev/release-ops" && "$RELEASE_OPS_REF" == "main" ]]; then
+            python -m pip install -e ".[dev]"
+          else
+            python -m pip install "git+https://github.com/OpenHCSDev/release-ops@${RELEASE_OPS_REF}"
+            if [[ -n "$INSTALL_EXTRAS" ]]; then
+              python -m pip install -e ".[${INSTALL_EXTRAS}]"
+            else
+              python -m pip install -e .
+            fi
+          fi
+
+      - name: Build and validate distributions
+        run: |
+          rm -rf dist
+          python -m build
+          release-ops validate-wheel dist/*.whl
+          python -m twine check dist/*
+
+      - name: Run repository quality checks
+        if: inputs.quality_commands != ''
+        env:
+          QUALITY_COMMANDS: ${{ inputs.quality_commands }}
+        run: |
+          bash -euo pipefail -c "$QUALITY_COMMANDS"

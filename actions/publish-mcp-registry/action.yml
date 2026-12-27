@@ -1,0 +1,80 @@
+name: "Publish Server Metadata to Official MCP Registry"
+description: "Wait for PyPI wheel propagation, run optional capability checks, and publish server.json via GitHub OIDC (preserving caller job_workflow_ref)"
+
+inputs:
+  release_version:
+    description: "Verified PEP 440 release version (without leading v)"
+    required: true
+  pre_publish_check_command:
+    description: "Optional shell command run before PyPI wait (e.g. metadata version sync check)"
+    required: false
+    default: ""
+  post_pypi_check_command:
+    description: "Optional shell command run after PyPI wheel propagation with RELEASE_OPS_WHEEL_URL exported"
+    required: false
+    default: ""
+  mcp_publisher_version:
+    description: "Pinned modelcontextprotocol/registry mcp-publisher version tag"
+    required: false
+    default: "v1.7.9"
+  mcp_publisher_linux_amd64_sha256:
+    description: "Expected SHA-256 digest of mcp-publisher_linux_amd64.tar.gz"
+    required: false
+    default: "ab128162b0616090b47cf245afe0a23f3ef08936fdce19074f5ba0a4469281ac"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Install release-ops CLI
+      shell: bash
+      run: |
+        python -m pip install --quiet "${{ github.action_path }}/../.."
+
+    - name: Run pre-publish metadata check
+      if: inputs.pre_publish_check_command != ''
+      shell: bash
+      env:
+        RELEASE_OPS_VERSION: ${{ inputs.release_version }}
+        PRE_PUBLISH_CHECK_COMMAND: ${{ inputs.pre_publish_check_command }}
+      run: |
+        bash -euo pipefail -c "$PRE_PUBLISH_CHECK_COMMAND"
+
+    - name: Wait for exact release wheel propagation on PyPI
+      shell: bash
+      env:
+        RELEASE_OPS_VERSION: ${{ inputs.release_version }}
+      run: |
+        project=$(release-ops version show --field name)
+        clean_version="${RELEASE_OPS_VERSION#v}"
+        release-ops wait-pypi \
+          "$project" "$clean_version" \
+          --timeout-seconds 900 \
+          --poll-interval-seconds 5 \
+          --wheel-url-output "$RUNNER_TEMP/release-ops-wheel-url"
+
+    - name: Run post-PyPI capability check against hash-pinned wheel
+      if: inputs.post_pypi_check_command != ''
+      shell: bash
+      env:
+        RELEASE_OPS_VERSION: ${{ inputs.release_version }}
+        POST_PYPI_CHECK_COMMAND: ${{ inputs.post_pypi_check_command }}
+      run: |
+        export RELEASE_OPS_PROJECT="$(release-ops version show --field name)"
+        export RELEASE_OPS_WHEEL_URL="$(< "$RUNNER_TEMP/release-ops-wheel-url")"
+        bash -euo pipefail -c "$POST_PYPI_CHECK_COMMAND"
+
+    - name: Validate and publish server.json to official MCP Registry
+      shell: bash
+      env:
+        MCP_PUBLISHER_VERSION: ${{ inputs.mcp_publisher_version }}
+        MCP_PUBLISHER_SHA256: ${{ inputs.mcp_publisher_linux_amd64_sha256 }}
+      run: |
+        archive="$RUNNER_TEMP/mcp-publisher_linux_amd64.tar.gz"
+        curl --fail --location --retry 3 --retry-all-errors \
+          --connect-timeout 30 --output "$archive" \
+          "https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}/mcp-publisher_linux_amd64.tar.gz"
+        printf '%s  %s\n' "$MCP_PUBLISHER_SHA256" "$archive" | sha256sum --check
+        tar --extract --gzip --file "$archive" --directory "$RUNNER_TEMP" mcp-publisher
+        "$RUNNER_TEMP/mcp-publisher" validate
+        "$RUNNER_TEMP/mcp-publisher" login github-oidc
+        "$RUNNER_TEMP/mcp-publisher" publish
