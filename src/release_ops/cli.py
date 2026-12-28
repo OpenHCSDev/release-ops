@@ -15,6 +15,14 @@ from release_ops.audit.no_typing_any import ratchet_repository, scan_repository
 from release_ops.audit.refactor_r1 import run_r1_cli
 from release_ops.audit.wheel_deployment import validate_wheel_deployment
 from release_ops.desktop.wheel_signing import sign_wheel, sign_with_powershell
+from release_ops.oidc_publish import (
+    DEFAULT_PYPI_AUDIENCE,
+    DEFAULT_PYPI_MINT_URL,
+    DEFAULT_PYPI_UPLOAD_URL,
+    OidcPublishEndpoints,
+    PyPIOidcPublishError,
+    publish_distributions_via_oidc,
+)
 from release_ops.pypi import (
     materialize_release_files,
     positive_number,
@@ -342,6 +350,21 @@ def _cmd_resolve_baseline(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_publish_oidc(args: argparse.Namespace) -> int:
+    endpoints = OidcPublishEndpoints(
+        audience=args.audience,
+        mint_token_url=args.mint_url,
+        repository_upload_url=args.repository_url,
+    )
+    try:
+        publish_distributions_via_oidc(args.distributions, endpoints=endpoints)
+    except PyPIOidcPublishError as exc:
+        print(f"PyPI OIDC publish failed: {exc}", file=sys.stderr)
+        return 1
+    print(f"Published {len(args.distributions)} distribution(s) to {args.repository_url}.")
+    return 0
+
+
 def _cmd_sign_wheel(args: argparse.Namespace) -> int:
     signer_script = args.signer_script.resolve()
     if not signer_script.is_file():
@@ -467,6 +490,16 @@ def build_parser() -> argparse.ArgumentParser:
         default=Path("packaging/installers/windows/Sign-Installer.ps1"),
     )
     p_sign.set_defaults(handler=_cmd_sign_wheel)
+
+    p_oidc = sub.add_parser(
+        "publish-oidc",
+        help="Mint PyPI Trusted Publishing OIDC token and upload distributions via Twine.",
+    )
+    p_oidc.add_argument("distributions", nargs="+", type=Path)
+    p_oidc.add_argument("--audience", default=DEFAULT_PYPI_AUDIENCE)
+    p_oidc.add_argument("--mint-url", default=DEFAULT_PYPI_MINT_URL)
+    p_oidc.add_argument("--repository-url", default=DEFAULT_PYPI_UPLOAD_URL)
+    p_oidc.set_defaults(handler=_cmd_publish_oidc)
 
     return parser
 
