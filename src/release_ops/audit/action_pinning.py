@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-import yaml
+from release_ops.boundary import BoundaryMap
 
 USES_LINE = re.compile(r"^\s*(?:-\s*)?uses:\s*(?P<target>[^#\s]+)")
 IMMUTABLE_ACTION = re.compile(r"[^@\s]+@[0-9a-f]{40}")
@@ -14,6 +14,26 @@ RELEASE_OPS_REUSABLE_WF = re.compile(
     r"^OpenHCSDev/release-ops/\.github/workflows/[^@\s]+@(?P<sha>[0-9a-f]{40})$"
 )
 GITHUB_EXPRESSION_SOURCE_LIMIT = 21_000
+
+
+def _exceeds_expression_budget(run_body: str) -> bool:
+    if "${{" not in run_body:
+        return False
+    return len(run_body) > GITHUB_EXPRESSION_SOURCE_LIMIT
+
+
+def _check_steps_budget(
+    steps: tuple[BoundaryMap, ...],
+    scope_prefix: str,
+    errors: list[str],
+) -> None:
+    for step in steps:
+        run_body = step.optional_str("run")
+        if _exceeds_expression_budget(run_body):
+            step_label = step.optional_str("name", default="<unnamed>") or "<unnamed>"
+            errors.append(
+                f"{scope_prefix}:{step_label}: expression run exceeds {GITHUB_EXPRESSION_SOURCE_LIMIT} chars"
+            )
 
 
 def check_repository_workflows(repo_root: Path) -> tuple[str, ...]:
@@ -44,62 +64,49 @@ def check_repository_workflows(repo_root: Path) -> tuple[str, ...]:
                 continue
             errors.append(f"{rel_path}:{line_number}: mutable action dependency {target}")
 
-        parsed = yaml.safe_load(raw_text)
-        if not isinstance(parsed, dict):
+        doc = BoundaryMap.from_yaml_optional(raw_text, context=rel_path)
+        if doc is None:
             continue
 
-        # Composite action steps
-        runs_block = parsed.get("runs")
-        if isinstance(runs_block, dict) and isinstance(runs_block.get("steps"), list):
-            for step in runs_block["steps"]:
-                if isinstance(step, dict):
-                    run_body = step.get("run")
-                    if (
-                        isinstance(run_body, str)
-                        and "${{" in run_body
-                        and len(run_body) > GITHUB_EXPRESSION_SOURCE_LIMIT
-                    ):
-                        errors.append(
-                            f"{rel_path}:{step.get('name', '<unnamed>')}: expression run exceeds {GITHUB_EXPRESSION_SOURCE_LIMIT} chars"
-                        )
+        runs_block = doc.optional_map("runs")
+        if runs_block is not None:
+            _check_steps_budget(runs_block.optional_map_tuple("steps"), rel_path, errors)
 
-        match parsed:
-            case {"jobs": dict() as jobs}:
-                for job_name, job in jobs.items():
-                    match job:
-                        case {"uses": str() as uses_target}:
-                            wf_match = RELEASE_OPS_REUSABLE_WF.fullmatch(uses_target)
-                            if wf_match is not None:
-                                expected_sha = wf_match.group("sha")
-                                match job:
-                                    case {"with": {"release_ops_ref": str() as actual_ref}}:
-                                        pass
-                                    case _:
-                                        actual_ref = None
-                                if actual_ref != expected_sha:
-                                    errors.append(
-                                        f"{rel_path}:{job_name}: release_ops_ref {actual_ref!r} must match workflow SHA {expected_sha!r}"
-                                    )
-                    match job:
-                        case {"steps": list() as steps}:
-                            for step in steps:
-                                match step:
-                                    case {"run": str() as run_body} if "${{" in run_body and len(run_body) > GITHUB_EXPRESSION_SOURCE_LIMIT:
-                                        step_label = step["name"] if "name" in step else "<unnamed>"
-                                        errors.append(
-                                            f"{rel_path}:{job_name}:{step_label}: expression run exceeds {GITHUB_EXPRESSION_SOURCE_LIMIT} chars"
-                                        )
+        jobs_block = doc.optional_map("jobs")
+        if jobs_block is not None:
+            for job_name, job in jobs_block.entries_as_maps():
+                uses_target = job.optional_str("uses")
+                wf_match = RELEASE_OPS_REUSABLE_WF.fullmatch(uses_target) if uses_target else None
+                if wf_match is not None:
+                    expected_sha = wf_match.group("sha")
+                    with_block = job.optional_map("with")
+                    actual_ref = (
+                        with_block.optional_str("release_ops_ref")
+                        if with_block is not None
+                        else ""
+                    ) or None
+                    if actual_ref != expected_sha:
+                        errors.append(
+                            f"{rel_path}:{job_name}: release_ops_ref {actual_ref!r} must match workflow SHA {expected_sha!r}"
+                        )
+                _check_steps_budget(
+                    job.optional_map_tuple("steps"),
+                    f"{rel_path}:{job_name}",
+                    errors,
+                )
 
     dependabot_path = resolved_root / ".github" / "dependabot.yml"
     if dependabot_path.is_file():
-        cfg = yaml.safe_load(dependabot_path.read_text(encoding="utf-8"))
-        updates = cfg.get("updates") if isinstance(cfg, dict) else None
-        gh_updates = [
-            item
-            for item in (updates if isinstance(updates, list) else ())
-            if isinstance(item, dict) and item.get("package-ecosystem") == "github-actions"
-        ]
-        if not gh_updates:
+        cfg = BoundaryMap.from_yaml_optional(
+            dependabot_path.read_text(encoding="utf-8"),
+            context=".github/dependabot.yml",
+        )
+        updates = cfg.optional_map_tuple("updates") if cfg is not None else ()
+        has_gh_actions = any(
+            item.optional_str("package-ecosystem") == "github-actions"
+            for item in updates
+        )
+        if not has_gh_actions:
             errors.append(".github/dependabot.yml: missing github-actions package-ecosystem entry")
 
     return tuple(errors)

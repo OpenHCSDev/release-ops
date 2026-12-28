@@ -7,14 +7,20 @@ import json
 import os
 import subprocess
 import sys
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from release_ops.audit.action_pinning import check_repository_workflows
 from release_ops.audit.no_typing_any import ratchet_repository, scan_repository
 from release_ops.audit.refactor_r1 import run_r1_cli
 from release_ops.audit.wheel_deployment import validate_wheel_deployment
+from release_ops.boundary import (
+    BoundaryDecodeError,
+    BoundaryMap,
+    decode_json_str_tuple,
+)
 from release_ops.desktop.wheel_signing import sign_wheel, sign_with_powershell
+from release_ops.installed_tests import run_installed_pytest
 from release_ops.oidc_publish import (
     DEFAULT_PYPI_AUDIENCE,
     DEFAULT_PYPI_MINT_URL,
@@ -24,7 +30,7 @@ from release_ops.oidc_publish import (
     publish_distributions_via_oidc,
 )
 from release_ops.pypi import (
-    materialize_release_files,
+    discover_local_projects,
     positive_number,
     release_project_apply,
     release_project_resolve,
@@ -39,47 +45,83 @@ from release_ops.readiness import (
     ReleaseCommit,
     ReleaseReadiness,
     ReleaseReadinessError,
+    discover_declared_release_workflows,
+    git_is_ancestor,
     select_successful_job_baseline,
     verify_checked_out_release_tag,
+    workflow_file_from_environment,
+)
+from release_ops.submodule_sync import (
+    SubmoduleSyncStep,
+    execute_topological_releases,
+    parse_selected_packages,
+    plan_origin_main_sync,
+    sync_submodules_to_origin_main,
 )
 from release_ops.versioning import (
     VersionAuthorityError,
+    VersionShowField,
     bump_project_version,
     discover_project_identity,
+    stage_ci_candidate_version,
+)
+from release_ops.wheelhouse import (
+    CandidateDependencySource,
+    build_and_install_candidate,
+    build_source_candidate_wheelhouse,
+    decode_published_wheel_requirements,
+    select_root_wheel_source,
 )
 
 
-def _parse_workflows_json(raw: str) -> tuple[str, ...]:
-    parsed = json.loads(raw)
-    if not isinstance(parsed, list) or not all(
-        isinstance(item, str) and item.strip() for item in parsed
-    ):
-        raise ValueError("workflows must be a JSON array of non-empty workflow names/files.")
-    return tuple(item.strip() for item in parsed)
+def _resolve_workflows_arg(root: Path, raw_workflows: str) -> tuple[str, ...]:
+    if not raw_workflows.strip():
+        return discover_declared_release_workflows(root)
+    try:
+        workflows = decode_json_str_tuple(raw_workflows, context="workflows")
+    except BoundaryDecodeError as exc:
+        raise ValueError("workflows must be a JSON array of non-empty workflow names/files.") from exc
+    if not workflows:
+        raise ValueError("workflows must contain at least one workflow name/file.")
+    return workflows
 
 
-def _cmd_version(args: argparse.Namespace) -> int:
+def _cmd_version_show(args: argparse.Namespace) -> int:
     root = args.root.resolve()
     try:
-        if args.version_cmd == "show":
-            identity = discover_project_identity(root)
-            if args.field == "name":
-                print(identity.package_name)
-            elif args.field == "version":
-                print(identity.version)
-            else:
-                print(f"{identity.package_name} {identity.version}")
-            return 0
+        identity = discover_project_identity(root)
+    except VersionAuthorityError as exc:
+        print(f"Version error: {exc}", file=sys.stderr)
+        return 1
+    field = VersionShowField(args.field)
+    print(field.format_identity(identity))
+    return 0
+
+
+def _cmd_version_bump(args: argparse.Namespace) -> int:
+    root = args.root.resolve()
+    try:
         target, path = bump_project_version(
             root,
             args.new_version,
             commit=args.commit,
         )
-        print(f"Updated {path.relative_to(root)} to {target}")
-        return 0
     except VersionAuthorityError as exc:
         print(f"Version error: {exc}", file=sys.stderr)
         return 1
+    print(f"Updated {path.relative_to(root)} to {target}")
+    return 0
+
+
+def _cmd_version_stage_candidate(args: argparse.Namespace) -> int:
+    root = args.root.resolve()
+    try:
+        staged = stage_ci_candidate_version(root, args.run_id)
+    except VersionAuthorityError as exc:
+        print(f"Version error: {exc}", file=sys.stderr)
+        return 1
+    print(staged)
+    return 0
 
 
 def _cmd_verify_tag(args: argparse.Namespace) -> int:
@@ -109,7 +151,7 @@ def _cmd_verify_tag(args: argparse.Namespace) -> int:
 def _cmd_readiness(args: argparse.Namespace) -> int:
     root = args.root.resolve()
     try:
-        workflows = _parse_workflows_json(args.workflows)
+        workflows = _resolve_workflows_arg(root, args.workflows)
         if args.wait_seconds < 0:
             raise ReleaseReadinessError("--wait-seconds must be non-negative.")
         if (args.repository is None) != (args.commit is None):
@@ -125,7 +167,11 @@ def _cmd_readiness(args: argparse.Namespace) -> int:
             ):
                 print(run_url)
             return 0
-        readiness = ReleaseReadiness.prove(root, required_workflows=workflows)
+        readiness = ReleaseReadiness.prove(
+            root,
+            required_workflows=workflows,
+            pre_check_commands=tuple(args.pre_check_commands),
+        )
     except (ReleaseReadinessError, VersionAuthorityError, ValueError) as exc:
         print(f"Release readiness failed: {exc}", file=sys.stderr)
         return 1
@@ -141,8 +187,12 @@ def _cmd_readiness(args: argparse.Namespace) -> int:
 def _cmd_cut(args: argparse.Namespace) -> int:
     root = args.root.resolve()
     try:
-        workflows = _parse_workflows_json(args.workflows)
-        readiness = ReleaseReadiness.prove(root, required_workflows=workflows)
+        workflows = _resolve_workflows_arg(root, args.workflows)
+        readiness = ReleaseReadiness.prove(
+            root,
+            required_workflows=workflows,
+            pre_check_commands=tuple(args.pre_check_commands),
+        )
     except (ReleaseReadinessError, VersionAuthorityError, ValueError) as exc:
         print(f"Release aborted: {exc}", file=sys.stderr)
         return 1
@@ -177,28 +227,26 @@ def _cmd_cut(args: argparse.Namespace) -> int:
 
 
 def _cmd_wait_pypi(args: argparse.Namespace) -> int:
+    clean_version = args.version.removeprefix("v")
     result = wait_for_release(
         args.project,
-        args.version.removeprefix("v"),
+        clean_version,
         timeout_seconds=args.timeout_seconds,
         poll_interval_seconds=args.poll_interval_seconds,
     )
     print(result.detail)
-    if result.available and args.wheel_url_output is not None:
-        if result.wheel_url is None:
-            raise RuntimeError("Available PyPI release probe returned no wheel URL.")
-        args.wheel_url_output.write_text(f"{result.wheel_url}\n", encoding="utf-8")
-    if result.available and args.release_directory is not None:
-        for path in materialize_release_files(
-            args.project,
-            args.version.removeprefix("v"),
-            args.release_directory,
-        ):
-            print(path)
-    return 0 if result.available else 1
+    return result.finish_wait_cli(
+        project=args.project,
+        version=clean_version,
+        wheel_url_output=args.wheel_url_output,
+        release_directory=args.release_directory,
+    )
 
 
 def _cmd_check_floors(args: argparse.Namespace) -> int:
+    if not args.wait_for_pypi and args.wheel_requirements_output is not None:
+        print("--wheel-requirements-output requires --wait-for-pypi", file=sys.stderr)
+        return 1
     root = args.root.resolve()
     errors = validate_local_floors(root)
     if errors:
@@ -213,28 +261,42 @@ def _cmd_check_floors(args: argparse.Namespace) -> int:
             poll_interval_seconds=args.poll_interval_seconds,
         )
         for pub in pubs:
-            print(f"{pub.project.name}=={pub.project.version}: {pub.probe.detail}")
-        if any(not pub.probe.available for pub in pubs):
+            print(f"{pub.release_label}: {pub.probe.detail}")
+        if not pubs or any(pub.probe.failure_diagnostics(pub.release_label) for pub in pubs):
             return 1
         if args.wheel_requirements_output is not None:
             args.wheel_requirements_output.write_text(
-                json.dumps([p.verified_wheel_requirement() for p in pubs], separators=(",", ":")) + "\n",
+                json.dumps(
+                    [p.probe.require_wheel_url(p.release_label) for p in pubs],
+                    separators=(",", ":"),
+                )
+                + "\n",
                 encoding="utf-8",
             )
     return 0
 
 
-def _cmd_pin_deps(args: argparse.Namespace) -> int:
+def _cmd_list_local_projects(args: argparse.Namespace) -> int:
+    root = args.root.resolve()
+    for project in discover_local_projects(root):
+        print(project.path.parent)
+    return 0
+
+
+def _cmd_pin_deps_resolve(args: argparse.Namespace) -> int:
     pyproject_path: Path = args.pyproject.resolve()
-    if args.pin_cmd == "resolve":
-        json.dump(release_project_resolve(pyproject_path), sys.stdout, indent=2, sort_keys=True)
-        sys.stdout.write("\n")
-    else:
-        pins = json.loads(args.pins.read_text(encoding="utf-8"))
-        if not isinstance(pins, dict):
-            raise TypeError("Pins file must contain a JSON object.")
-        typed_pins = {str(k): str(v) for k, v in pins.items()}
-        release_project_apply(pyproject_path, typed_pins)
+    json.dump(release_project_resolve(pyproject_path), sys.stdout, indent=2, sort_keys=True)
+    sys.stdout.write("\n")
+    return 0
+
+
+def _cmd_pin_deps_apply(args: argparse.Namespace) -> int:
+    pyproject_path: Path = args.pyproject.resolve()
+    doc = BoundaryMap.from_json(
+        args.pins.read_text(encoding="utf-8"),
+        context="pins file",
+    )
+    release_project_apply(pyproject_path, doc.to_str_dict())
     return 0
 
 
@@ -293,15 +355,30 @@ def _cmd_r1(args: argparse.Namespace) -> int:
     )
 
 
+def _require_env_or_arg(arg_value: str | None, env_name: str) -> str:
+    if arg_value:
+        return arg_value
+    if env_name in os.environ and os.environ[env_name]:
+        return os.environ[env_name]
+    raise RuntimeError(f"Required GitHub Actions environment variable is absent: {env_name}")
+
+
 def _cmd_resolve_baseline(args: argparse.Namespace) -> int:
     repo_root = args.root.resolve()
+    repository = _require_env_or_arg(args.repository, "GITHUB_REPOSITORY")
+    workflow = args.workflow if args.workflow else workflow_file_from_environment(os.environ)
+    job_name = _require_env_or_arg(args.job, "GITHUB_JOB")
+    head_sha = _require_env_or_arg(args.head_sha, "GITHUB_SHA")
+    if args.max_runs < 1 or args.max_runs > 100:
+        raise ValueError("max-runs must be between 1 and 100")
+
     raw_runs = subprocess.run(
         (
             "gh",
             "api",
             "--method",
             "GET",
-            f"repos/{args.repository}/actions/workflows/{args.workflow}/runs",
+            f"repos/{repository}/actions/workflows/{workflow}/runs",
             "-f",
             f"per_page={args.max_runs}",
         ),
@@ -309,8 +386,11 @@ def _cmd_resolve_baseline(args: argparse.Namespace) -> int:
         text=True,
         check=True,
     ).stdout
-    runs_payload = json.loads(raw_runs).get("workflow_runs", [])
-    runs = tuple(AncestorWorkflowRun.from_payload(r) for r in runs_payload)
+    runs_doc = BoundaryMap.from_json(raw_runs, context="workflow runs response")
+    runs = tuple(
+        AncestorWorkflowRun.from_boundary(r)
+        for r in runs_doc.optional_map_tuple("workflow_runs")
+    )
 
     def _jobs_for_run(run_id: int) -> tuple[AncestorWorkflowJob, ...]:
         out = subprocess.run(
@@ -319,7 +399,7 @@ def _cmd_resolve_baseline(args: argparse.Namespace) -> int:
                 "api",
                 "--method",
                 "GET",
-                f"repos/{args.repository}/actions/runs/{run_id}/jobs",
+                f"repos/{repository}/actions/runs/{run_id}/jobs",
                 "-f",
                 "per_page=100",
             ),
@@ -327,27 +407,120 @@ def _cmd_resolve_baseline(args: argparse.Namespace) -> int:
             text=True,
             check=True,
         ).stdout
-        return tuple(AncestorWorkflowJob.from_payload(j) for j in json.loads(out).get("jobs", []))
-
-    def _is_ancestor(candidate: str, head: str) -> bool:
-        probe = subprocess.run(
-            ("git", "-C", str(repo_root), "merge-base", "--is-ancestor", candidate, head),
-            check=False,
+        jobs_doc = BoundaryMap.from_json(out, context=f"run {run_id} jobs")
+        return tuple(
+            AncestorWorkflowJob.from_boundary(j)
+            for j in jobs_doc.optional_map_tuple("jobs")
         )
-        return probe.returncode == 0
 
     selected = select_successful_job_baseline(
         runs,
-        current_head_sha=args.head_sha,
-        job_name=args.job,
+        current_head_sha=head_sha,
+        job_name=job_name,
         jobs_for_run=_jobs_for_run,
-        is_ancestor=_is_ancestor,
+        is_ancestor=lambda cand, head: git_is_ancestor(repo_root, cand, head),
     )
     if selected is None:
-        print("No successful ancestor baseline found.", file=sys.stderr)
+        print(f"No successful {job_name!r} job exists on an ancestor workflow run.", file=sys.stderr)
         return 1
     print(selected.head_sha)
     return 0
+
+
+def _cmd_install_candidate(args: argparse.Namespace) -> int:
+    repo_root = args.root.resolve()
+    wheel_source = select_root_wheel_source(repo_root, args.candidate_wheel)
+    extras = tuple(part for part in args.extras.split(",") if part)
+    additional_requirements = tuple(args.requirement)
+    local_project_extras = tuple(args.local_project_extra)
+    published_reqs = decode_published_wheel_requirements(args.published_wheel_requirements_json)
+
+    if args.build_only:
+        if args.dependency_source is not CandidateDependencySource.SUBMODULES:
+            print("--build-only requires --dependency-source submodules", file=sys.stderr)
+            return 2
+        if any((extras, additional_requirements, local_project_extras, published_reqs)):
+            print("--build-only does not accept installation requirements", file=sys.stderr)
+            return 2
+        wheelhouse = build_source_candidate_wheelhouse(
+            repo_root,
+            wheel_directory=args.wheel_directory.resolve(),
+            wheel_source=wheel_source,
+        )
+        print(wheelhouse.root_wheel)
+        return 0
+
+    build_and_install_candidate(
+        repo_root,
+        extras=extras,
+        dependency_source=args.dependency_source,
+        wheel_directory=args.wheel_directory.resolve(),
+        additional_requirements=additional_requirements,
+        local_project_extras=local_project_extras,
+        published_wheel_requirements=published_reqs,
+        wheel_source=wheel_source,
+    )
+    return 0
+
+
+def _cmd_run_installed_tests(args: argparse.Namespace) -> int:
+    return run_installed_pytest(
+        args.repo_root.resolve(),
+        coverage=args.coverage,
+        package_name=args.package,
+        pytest_arguments=args.pytest_arguments,
+    )
+
+
+def _render_sync_steps(steps: Sequence[SubmoduleSyncStep], *, as_json: bool) -> int:
+    if as_json:
+        print(json.dumps([step.to_summary_row() for step in steps], indent=2))
+        return 0
+    for step in steps:
+        sha_note = (
+            f"{step.recorded_sha[:7]} -> {step.origin_main_sha[:7]}"
+            if step.gitlink_changed
+            else f"{step.origin_main_sha[:7]} (unchanged)"
+        )
+        ver_note = (
+            f"{step.declared_version} -> {step.planned_version}"
+            if step.declared_version != step.planned_version
+            else f"{step.planned_version}"
+        )
+        print(
+            f"{step.name:20s} | {sha_note:20s} | {ver_note:18s} | {step.disposition.status_label}"
+        )
+    return 0
+
+
+def _cmd_sync_plan(args: argparse.Namespace) -> int:
+    steps = plan_origin_main_sync(
+        args.root.resolve(),
+        fetch=args.fetch,
+        selected_names=parse_selected_packages(args.packages),
+    )
+    return _render_sync_steps(steps, as_json=args.json)
+
+
+def _cmd_sync_checkout(args: argparse.Namespace) -> int:
+    steps = sync_submodules_to_origin_main(
+        args.root.resolve(),
+        fetch=args.fetch,
+        selected_names=parse_selected_packages(args.packages),
+    )
+    return _render_sync_steps(steps, as_json=args.json)
+
+
+def _cmd_sync_release(args: argparse.Namespace) -> int:
+    steps = execute_topological_releases(
+        args.root.resolve(),
+        fetch=args.fetch,
+        push=args.push,
+        timeout_seconds=args.timeout_seconds,
+        poll_interval_seconds=args.poll_interval_seconds,
+        selected_names=parse_selected_packages(args.packages),
+    )
+    return _render_sync_steps(steps, as_json=args.json)
 
 
 def _cmd_publish_oidc(args: argparse.Namespace) -> int:
@@ -383,37 +556,44 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="release-ops", description=__doc__)
     sub = parser.add_subparsers(dest="subcommand", required=True)
 
-    p_ver = sub.add_parser("version", help="Inspect or bump package version authority.")
+    p_ver = sub.add_parser("version", help="Inspect, bump, or stage package version authority.")
     p_ver.add_argument("--root", type=Path, default=Path("."))
     ver_sub = p_ver.add_subparsers(dest="version_cmd", required=True)
     p_ver_show = ver_sub.add_parser("show")
     p_ver_show.add_argument("--field", choices=("all", "name", "version"), default="all")
+    p_ver_show.set_defaults(handler=_cmd_version_show)
     p_ver_bump = ver_sub.add_parser("bump")
     p_ver_bump.add_argument("new_version", nargs="?")
     p_ver_bump.add_argument("--commit", action="store_true")
-    p_ver.set_defaults(handler=_cmd_version)
+    p_ver_bump.set_defaults(handler=_cmd_version_bump)
+    p_ver_stage = ver_sub.add_parser("stage-candidate")
+    p_ver_stage.add_argument("--run-id", required=True)
+    p_ver_stage.set_defaults(handler=_cmd_version_stage_candidate)
 
     p_tag = sub.add_parser("verify-tag", help="Verify checked-out annotated v<version> tag.")
     p_tag.add_argument("--root", type=Path, default=Path("."))
     p_tag.add_argument("--release-version", default="")
-    p_tag.add_argument(
-        "--github-output",
-        type=Path,
-        default=Path(os.environ["GITHUB_OUTPUT"]) if os.environ.get("GITHUB_OUTPUT") else None,
+    default_gh_out = (
+        Path(os.environ["GITHUB_OUTPUT"])
+        if "GITHUB_OUTPUT" in os.environ and os.environ["GITHUB_OUTPUT"]
+        else None
     )
+    p_tag.add_argument("--github-output", type=Path, default=default_gh_out)
     p_tag.set_defaults(handler=_cmd_verify_tag)
 
     p_ready = sub.add_parser("readiness", help="Prove exact-commit release readiness.")
     p_ready.add_argument("--root", type=Path, default=Path("."))
     p_ready.add_argument("--repository")
     p_ready.add_argument("--commit")
-    p_ready.add_argument("--workflows", default='["CI"]')
+    p_ready.add_argument("--workflows", default="")
     p_ready.add_argument("--wait-seconds", type=float, default=0.0)
+    p_ready.add_argument("--pre-check-command", dest="pre_check_commands", action="append", default=[])
     p_ready.set_defaults(handler=_cmd_readiness)
 
     p_cut = sub.add_parser("cut", help="Prove readiness, create annotated tag, and push.")
     p_cut.add_argument("--root", type=Path, default=Path("."))
-    p_cut.add_argument("--workflows", default='["CI"]')
+    p_cut.add_argument("--workflows", default="")
+    p_cut.add_argument("--pre-check-command", dest="pre_check_commands", action="append", default=[])
     p_cut.add_argument("--yes", action="store_true")
     p_cut.set_defaults(handler=_cmd_cut)
 
@@ -422,8 +602,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_wait.add_argument("version")
     p_wait.add_argument("--timeout-seconds", type=positive_number, default=300.0)
     p_wait.add_argument("--poll-interval-seconds", type=positive_number, default=5.0)
-    p_wait.add_argument("--wheel-url-output", type=Path)
-    p_wait.add_argument("--release-directory", type=Path)
+    p_wait.add_argument("--wheel-url-output", default="")
+    p_wait.add_argument("--release-directory", default="")
     p_wait.set_defaults(handler=_cmd_wait_pypi)
 
     p_floors = sub.add_parser("check-floors", help="Validate first-party submodule release floors.")
@@ -434,13 +614,18 @@ def build_parser() -> argparse.ArgumentParser:
     p_floors.add_argument("--wheel-requirements-output", type=Path)
     p_floors.set_defaults(handler=_cmd_check_floors)
 
+    p_list_local = sub.add_parser("list-local-projects", help="List metadata-discovered external/* package roots.")
+    p_list_local.add_argument("--root", type=Path, default=Path("."))
+    p_list_local.set_defaults(handler=_cmd_list_local_projects)
+
     p_pins = sub.add_parser("pin-deps", help="Resolve or apply exact first-party dependency pins.")
     p_pins.add_argument("--pyproject", type=Path, default=Path("pyproject.toml"))
     pins_sub = p_pins.add_subparsers(dest="pin_cmd", required=True)
-    pins_sub.add_parser("resolve")
+    p_pins_resolve = pins_sub.add_parser("resolve")
+    p_pins_resolve.set_defaults(handler=_cmd_pin_deps_resolve)
     p_pins_apply = pins_sub.add_parser("apply")
     p_pins_apply.add_argument("pins", type=Path)
-    p_pins.set_defaults(handler=_cmd_pin_deps)
+    p_pins_apply.set_defaults(handler=_cmd_pin_deps_apply)
 
     p_wheel = sub.add_parser("validate-wheel", help="Validate wheel deployment boundaries.")
     p_wheel.add_argument("wheels", nargs="+", type=Path)
@@ -475,12 +660,58 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_base = sub.add_parser("resolve-baseline", help="Find newest ancestor commit with green job.")
     p_base.add_argument("--root", type=Path, default=Path("."))
-    p_base.add_argument("--repository", required=True)
-    p_base.add_argument("--workflow", required=True)
-    p_base.add_argument("--job", required=True)
-    p_base.add_argument("--head-sha", required=True)
-    p_base.add_argument("--max-runs", type=int, default=50)
+    p_base.add_argument("--repository", default=None)
+    p_base.add_argument("--workflow", default=None)
+    p_base.add_argument("--job", "--job-name", dest="job", default=None)
+    p_base.add_argument("--head-sha", default=None)
+    p_base.add_argument("--max-runs", "--maximum-runs", dest="max_runs", type=int, default=100)
     p_base.set_defaults(handler=_cmd_resolve_baseline)
+
+    p_cand = sub.add_parser("install-candidate", help="Build and install CI candidate strictly from wheels.")
+    p_cand.add_argument("--root", type=Path, default=Path("."))
+    p_cand.add_argument("--extras", default="")
+    p_cand.add_argument(
+        "--dependency-source",
+        type=CandidateDependencySource,
+        choices=tuple(CandidateDependencySource),
+        default=CandidateDependencySource.PYPI,
+    )
+    p_cand.add_argument("--build-only", action="store_true")
+    p_cand.add_argument("--wheel-directory", type=Path, required=True)
+    p_cand.add_argument("--candidate-wheel", type=Path)
+    p_cand.add_argument("--requirement", action="append", default=[])
+    p_cand.add_argument("--local-project-extra", action="append", default=[])
+    p_cand.add_argument("--published-wheel-requirements-json", default="[]")
+    p_cand.set_defaults(handler=_cmd_install_candidate)
+
+    p_inst_test = sub.add_parser(
+        "run-installed-tests",
+        help="Run pytest while proving target package comes from its installed wheel.",
+    )
+    p_inst_test.add_argument("--coverage", action="store_true")
+    p_inst_test.add_argument("--repo-root", type=Path, required=True)
+    p_inst_test.add_argument("--package", default="")
+    p_inst_test.add_argument("pytest_arguments", nargs=argparse.REMAINDER)
+    p_inst_test.set_defaults(handler=_cmd_run_installed_tests)
+
+    p_sync = sub.add_parser("sync-submodules", help="Topologically synchronize or release external/* submodules.")
+    p_sync.add_argument("--root", type=Path, default=Path("."))
+    sync_sub = p_sync.add_subparsers(dest="sync_cmd", required=True)
+    sync_specs: tuple[tuple[str, str, Callable[[argparse.Namespace], int]], ...] = (
+        ("plan", "Inspect origin/main drift and topological release requirements.", _cmd_sync_plan),
+        ("sync", "Fast-forward external/* checkouts locally without cutting tags.", _cmd_sync_checkout),
+        ("release", "Execute topological bumps, annotated tags, PyPI waits, and floor updates.", _cmd_sync_release),
+    )
+    for cmd_name, help_text, cmd_handler in sync_specs:
+        s_parser = sync_sub.add_parser(cmd_name, help=help_text)
+        s_parser.add_argument("--no-fetch", dest="fetch", action="store_false", default=True)
+        s_parser.add_argument("--packages", default="")
+        s_parser.add_argument("--json", action="store_true")
+        s_parser.set_defaults(handler=cmd_handler)
+        if cmd_name == "release":
+            s_parser.add_argument("--push", action="store_true")
+            s_parser.add_argument("--timeout-seconds", type=positive_number, default=600.0)
+            s_parser.add_argument("--poll-interval-seconds", type=positive_number, default=5.0)
 
     p_sign = sub.add_parser("sign-windows-wheel", help="Sign native binaries inside Windows wheels.")
     p_sign.add_argument("wheels", nargs="+", type=Path)
@@ -507,7 +738,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    handler = args.handler
+    handler: Callable[[argparse.Namespace], int] = args.handler
     return int(handler(args))
 
 

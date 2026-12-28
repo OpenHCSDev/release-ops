@@ -69,3 +69,25 @@ def test_hatch_dynamic_dunder_version_roundtrip_and_git_commit(tmp_path: Path) -
 
     with pytest.raises(VersionAuthorityError):
         bump_project_version(tmp_path, "0.5.9")
+
+
+def test_stage_ci_candidate_version_supports_pep621_and_dunder(tmp_path: Path) -> None:
+    pep_dir = tmp_path / "pep"
+    pep_dir.mkdir()
+    (pep_dir / "pyproject.toml").write_text(
+        '[project]\nname = "pep-app"\nversion = "0.8.16"\n',
+        encoding="utf-8",
+    )
+    assert main(["version", "--root", str(pep_dir), "stage-candidate", "--run-id", "52215"]) == 0
+    assert discover_project_identity(pep_dir).version == Version("0.8.16.dev52215")
+
+    dunder_dir = tmp_path / "dunder"
+    pkg = dunder_dir / "openhcs"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text('__version__ = "0.8.16"\n', encoding="utf-8")
+    (dunder_dir / "pyproject.toml").write_text(
+        '[project]\nname = "openhcs"\ndynamic = ["version"]\n',
+        encoding="utf-8",
+    )
+    assert main(["version", "--root", str(dunder_dir), "stage-candidate", "--run-id", "999"]) == 0
+    assert discover_project_identity(dunder_dir).version == Version("0.8.16.dev999")

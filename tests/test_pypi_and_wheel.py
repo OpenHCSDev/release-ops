@@ -108,8 +108,8 @@ def test_pypi_probe_and_materialize_verify_sha256(tmp_path: Path) -> None:
         raise AssertionError(f"Unexpected URL {url}")
 
     probe = probe_release("demo", "1.0.0", fetcher=_fetcher)
-    assert probe.available
-    assert probe.wheel_url == f"{wheel_url}#sha256={wheel_sha}"
+    assert probe.failure_diagnostics("demo==1.0.0") == ()
+    assert probe.require_wheel_url() == f"{wheel_url}#sha256={wheel_sha}"
 
     out_dir = tmp_path / "dist"
     files = materialize_release_files("demo", "1.0.0", out_dir, fetcher=_fetcher)
