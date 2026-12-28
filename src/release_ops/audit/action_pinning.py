@@ -24,9 +24,9 @@ def check_repository_workflows(repo_root: Path) -> tuple[str, ...]:
     workflow_dir = resolved_root / ".github" / "workflows"
     if workflow_dir.is_dir():
         yaml_files.extend(sorted(workflow_dir.glob("*.y*ml")))
-    actions_dir = resolved_root / "actions"
-    if actions_dir.is_dir():
-        yaml_files.extend(sorted(actions_dir.glob("*/action.y*ml")))
+    for actions_dir in (resolved_root / "actions", resolved_root / ".github" / "actions"):
+        if actions_dir.is_dir():
+            yaml_files.extend(sorted(actions_dir.glob("*/action.y*ml")))
 
     for yaml_path in yaml_files:
         rel_path = yaml_path.relative_to(resolved_root)

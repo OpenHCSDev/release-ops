@@ -91,6 +91,20 @@ def test_action_pinning_enforces_immutable_shas_and_matching_release_ops_ref(
         encoding="utf-8",
     )
     assert check_repository_workflows(tmp_path) == ()
+    gh_action_dir = tmp_path / ".github" / "actions" / "helper"
+    gh_action_dir.mkdir(parents=True)
+    (gh_action_dir / "action.yml").write_text(
+        "name: Helper\nruns:\n  using: composite\n  steps:\n    - uses: actions/setup-python@v5\n",
+        encoding="utf-8",
+    )
+    gh_errors = check_repository_workflows(tmp_path)
+    assert len(gh_errors) == 1
+    assert ".github/actions/helper/action.yml" in gh_errors[0]
+    (gh_action_dir / "action.yml").write_text(
+        f"name: Helper\nruns:\n  using: composite\n  steps:\n    - uses: actions/setup-python@{sha_a}\n",
+        encoding="utf-8",
+    )
+    assert check_repository_workflows(tmp_path) == ()
 
 
 def test_verify_checked_out_release_tag_and_owner_override(tmp_path: Path) -> None:
