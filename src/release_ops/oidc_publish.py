@@ -141,9 +141,11 @@ def upload_distributions_with_twine(
     if missing:
         raise PyPIOidcPublishError(f"Distribution file(s) do not exist: {', '.join(missing)}")
 
-    base_env = dict(os.environ if environ is None else environ)
-    base_env["TWINE_USERNAME"] = "__token__"
-    base_env["TWINE_PASSWORD"] = pypi_api_token
+    base_env = {
+        **(os.environ if environ is None else environ),
+        "TWINE_USERNAME": "__token__",
+        "TWINE_PASSWORD": pypi_api_token,
+    }
     cmd = (
         sys.executable,
         "-m",
