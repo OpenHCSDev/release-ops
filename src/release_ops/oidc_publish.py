@@ -18,6 +18,8 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
+from release_ops.boundary import BoundaryDecodeError, BoundaryMap
+
 DEFAULT_PYPI_MINT_URL = "https://pypi.org/_/oidc/mint-token"
 DEFAULT_PYPI_UPLOAD_URL = "https://upload.pypi.org/legacy/"
 DEFAULT_PYPI_AUDIENCE = "pypi"
@@ -61,16 +63,10 @@ def _fetch_json_string_field(
         raise PyPIOidcPublishError(f"{stage} transport error: {exc.reason}") from exc
 
     try:
-        parsed = json.loads(raw_body)
-    except json.JSONDecodeError as exc:
-        raise PyPIOidcPublishError(f"{stage} returned non-JSON payload.") from exc
-
-    if not isinstance(parsed, dict):
-        raise PyPIOidcPublishError(f"{stage} returned unexpected JSON shape.")
-    token_value = parsed.get(field)
-    if not isinstance(token_value, str) or not token_value.strip():
-        raise PyPIOidcPublishError(f"{stage} response missing non-empty {field!r} string.")
-    return token_value.strip()
+        doc = BoundaryMap.from_json(raw_body, context=stage)
+        return doc.require_str(field, non_empty=True)
+    except BoundaryDecodeError as exc:
+        raise PyPIOidcPublishError(f"{stage} invalid payload: {exc}") from exc
 
 
 def request_github_oidc_jwt(
@@ -79,8 +75,8 @@ def request_github_oidc_jwt(
     audience: str = DEFAULT_PYPI_AUDIENCE,
 ) -> str:
     """Fetch a GitHub Actions OIDC JWT for the target Trusted Publisher audience."""
-    request_url = environ.get("ACTIONS_ID_TOKEN_REQUEST_URL", "").strip()
-    request_token = environ.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "").strip()
+    request_url = (environ["ACTIONS_ID_TOKEN_REQUEST_URL"].strip() if "ACTIONS_ID_TOKEN_REQUEST_URL" in environ else "")
+    request_token = (environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"].strip() if "ACTIONS_ID_TOKEN_REQUEST_TOKEN" in environ else "")
     if not request_url or not request_token:
         raise PyPIOidcPublishError(
             "Missing ACTIONS_ID_TOKEN_REQUEST_URL or ACTIONS_ID_TOKEN_REQUEST_TOKEN; "
@@ -174,7 +170,7 @@ def publish_distributions_via_oidc(
     active_env: Mapping[str, str] = os.environ if environ is None else environ
     oidc_jwt = request_github_oidc_jwt(active_env, audience=endpoints.audience)
     pypi_token = mint_pypi_api_token(oidc_jwt, mint_token_url=endpoints.mint_token_url)
-    if active_env.get("GITHUB_ACTIONS") == "true":
+    if "GITHUB_ACTIONS" in active_env and active_env["GITHUB_ACTIONS"] == "true":
         print(f"::add-mask::{pypi_token}", flush=True)
     if uploader is not None:
         uploader(distributions, pypi_token, endpoints.repository_upload_url, active_env)

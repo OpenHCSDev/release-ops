@@ -4,12 +4,11 @@ from __future__ import annotations
 
 import argparse
 import hashlib
-import json
 import math
 import re
 import subprocess
 import time
-import tomllib
+from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from html.parser import HTMLParser
@@ -29,6 +28,7 @@ from packaging.utils import (
 )
 from packaging.version import Version
 
+from release_ops.boundary import BoundaryDecodeError, BoundaryMap
 from release_ops.versioning import discover_project_identity
 
 PYPI_JSON_BASE_URL = "https://pypi.org/pypi"
@@ -53,22 +53,146 @@ class _SimpleIndexParser(HTMLParser):
     ) -> None:
         if tag.casefold() != "a":
             return
-        href = dict(attrs).get("href")
-        if not href:
-            return
-        path = urlparse(href).path
-        filename = unquote(path.rsplit("/", maxsplit=1)[-1])
-        if filename:
-            self.filenames.add(filename)
+        for attr_name, attr_value in attrs:
+            if attr_name == "href" and attr_value:
+                path = urlparse(attr_value).path
+                filename = unquote(path.rsplit("/", maxsplit=1)[-1])
+                if filename:
+                    self.filenames.add(filename)
 
 
 @dataclass(frozen=True, slots=True)
-class PyPIReleaseProbe:
-    """Result of checking one exact package version through PyPI."""
+class PyPIReleaseProbe(ABC):
+    """Nominal outcome of probing one exact package version through PyPI."""
 
-    available: bool
     detail: str
-    wheel_url: str | None = None
+
+    @abstractmethod
+    def require_wheel_url(self, context: str = "") -> str:
+        """Return the hash-pinned wheel URL or fail closed."""
+
+    @abstractmethod
+    def write_wheel_url(self, output_path: Path) -> None:
+        """Persist the verified hash-pinned wheel URL to ``output_path``."""
+
+    @abstractmethod
+    def failure_diagnostics(self, label: str) -> tuple[str, ...]:
+        """Return formatted failure diagnostics when unavailable, or ``()`` when ready."""
+
+    @abstractmethod
+    def verify_installer_index(
+        self,
+        project: str,
+        version: str,
+        fetcher: Callable[[str, float], bytes],
+    ) -> PyPIReleaseProbe:
+        """Confirm that PyPI's PEP 503 simple installer index also exposes this wheel."""
+
+    @abstractmethod
+    def finish_wait_cli(
+        self,
+        *,
+        project: str,
+        version: str,
+        wheel_url_output: str = "",
+        release_directory: str = "",
+    ) -> int:
+        """Finalize the ``wait-pypi`` command and return its process exit code."""
+
+
+@dataclass(frozen=True, slots=True)
+class AvailablePyPIWheel(PyPIReleaseProbe):
+    """Verified PyPI release serving a platform-compatible wheel."""
+
+    _wheel_url: str
+
+    def require_wheel_url(self, context: str = "") -> str:
+        del context
+        return self._wheel_url
+
+    def write_wheel_url(self, output_path: Path) -> None:
+        output_path.write_text(f"{self._wheel_url}\n", encoding="utf-8")
+
+    def failure_diagnostics(self, label: str) -> tuple[str, ...]:
+        del label
+        return ()
+
+    def verify_installer_index(
+        self,
+        project: str,
+        version: str,
+        fetcher: Callable[[str, float], bytes],
+    ) -> PyPIReleaseProbe:
+        wheel_filename = unquote(urlparse(self._wheel_url).path.rsplit("/", 1)[-1])
+        simple_url = simple_project_url(project)
+        try:
+            parser = _SimpleIndexParser()
+            parser.feed(fetcher(simple_url, 30.0).decode("utf-8"))
+        except HTTPError as exc:
+            return UnavailablePyPIRelease(f"PyPI installer index returned HTTP {exc.code}")
+        except (OSError, UnicodeError, ValueError) as exc:
+            return UnavailablePyPIRelease(
+                f"PyPI installer-index probe failed: {type(exc).__name__}: {exc}"
+            )
+        if wheel_filename not in parser.filenames:
+            return UnavailablePyPIRelease(
+                "exact release metadata is visible but the installer index has not propagated it yet"
+            )
+        return AvailablePyPIWheel(
+            f"PyPI metadata and installer index serve {project}=={version} with an installable wheel",
+            self._wheel_url,
+        )
+
+    def finish_wait_cli(
+        self,
+        *,
+        project: str,
+        version: str,
+        wheel_url_output: str = "",
+        release_directory: str = "",
+    ) -> int:
+        if wheel_url_output:
+            self.write_wheel_url(Path(wheel_url_output))
+        if release_directory:
+            for path in materialize_release_files(project, version, Path(release_directory)):
+                print(path)
+        return 0
+
+
+@dataclass(frozen=True, slots=True)
+class UnavailablePyPIRelease(PyPIReleaseProbe):
+    """PyPI release not yet propagated or lacking a compatible wheel."""
+
+    def require_wheel_url(self, context: str = "") -> str:
+        prefix = f"{context}: " if context else ""
+        raise RuntimeError(f"{prefix}{self.detail}")
+
+    def write_wheel_url(self, output_path: Path) -> None:
+        del output_path
+        raise RuntimeError(self.detail)
+
+    def failure_diagnostics(self, label: str) -> tuple[str, ...]:
+        return (f"{label}: {self.detail}",)
+
+    def verify_installer_index(
+        self,
+        project: str,
+        version: str,
+        fetcher: Callable[[str, float], bytes],
+    ) -> PyPIReleaseProbe:
+        del project, version, fetcher
+        return self
+
+    def finish_wait_cli(
+        self,
+        *,
+        project: str,
+        version: str,
+        wheel_url_output: str = "",
+        release_directory: str = "",
+    ) -> int:
+        del project, version, wheel_url_output, release_directory
+        return 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,61 +215,60 @@ def positive_number(value: str) -> float:
     return parsed
 
 
-def _decode_release_file(record: object) -> PyPIReleaseFile | None:
-    match record:
-        case {"url": str() as file_url, "filename": str() as filename} if file_url and filename:
-            if Path(filename).name != filename or filename in {".", ".."}:
-                raise PyPIReleaseMetadataError(
-                    f"exact release has an unsafe filename: {filename!r}"
-                )
-            match record:
-                case {"digests": {"sha256": str() as sha256}} if re.fullmatch(r"[0-9a-f]{64}", sha256) is not None:
-                    pass
-                case _:
-                    raise PyPIReleaseMetadataError(
-                        f"exact release file {filename!r} has no valid SHA-256 digest"
-                    )
-            parsed_url = urlparse(file_url)
-            if (
-                parsed_url.scheme != "https"
-                or parsed_url.hostname is None
-                or parsed_url.username is not None
-                or parsed_url.password is not None
-                or parsed_url.fragment
-            ):
-                raise PyPIReleaseMetadataError(
-                    f"exact release file {filename!r} does not use a plain HTTPS URL"
-                )
-            return PyPIReleaseFile(filename, file_url, sha256)
-    return None
+def _require_plain_https_url(file_url: str, filename: str) -> None:
+    parsed_url = urlparse(file_url)
+    if parsed_url.scheme != "https" or parsed_url.hostname is None:
+        raise PyPIReleaseMetadataError(
+            f"exact release file {filename!r} does not use an HTTPS host URL"
+        )
+    has_credentials = parsed_url.username is not None or parsed_url.password is not None
+    if has_credentials or bool(parsed_url.fragment):
+        raise PyPIReleaseMetadataError(
+            f"exact release file {filename!r} must not embed credentials or fragments"
+        )
 
 
-def _release_files_from_payload(
-    payload: object,
-    version: str,
-) -> tuple[PyPIReleaseFile, ...]:
-    match payload:
-        case {"info": {"version": str() as published_version}}:
-            if published_version != version:
-                raise PyPIReleaseMetadataError(
-                    f"PyPI returned version {published_version!r} instead of {version!r}"
-                )
-        case dict():
-            raise PyPIReleaseMetadataError(
-                f"PyPI returned missing version instead of {version!r}"
-            )
-        case _:
-            raise PyPIReleaseMetadataError("PyPI returned a non-object JSON payload")
+def _decode_release_file(entry: BoundaryMap) -> PyPIReleaseFile | None:
+    file_url = entry.optional_str("url")
+    filename = entry.optional_str("filename")
+    if not file_url or not filename:
+        return None
+    if Path(filename).name != filename or filename in {".", ".."}:
+        raise PyPIReleaseMetadataError(
+            f"exact release has an unsafe filename: {filename!r}"
+        )
+    digests = entry.optional_map("digests")
+    sha256 = digests.optional_str("sha256") if digests is not None else ""
+    if re.fullmatch(r"[0-9a-f]{64}", sha256) is None:
+        raise PyPIReleaseMetadataError(
+            f"exact release file {filename!r} has no valid SHA-256 digest"
+        )
+    _require_plain_https_url(file_url, filename)
+    return PyPIReleaseFile(filename=filename, url=file_url, sha256=sha256)
 
-    match payload:
-        case {"urls": list() as raw_urls}:
-            validated = [
-                decoded
-                for item in raw_urls
-                if (decoded := _decode_release_file(item)) is not None
-            ]
-        case _:
-            validated = []
+
+def _release_files_from_json(raw_json: str, version: str) -> tuple[PyPIReleaseFile, ...]:
+    try:
+        doc = BoundaryMap.from_json(raw_json, context="PyPI release JSON")
+    except BoundaryDecodeError as exc:
+        raise PyPIReleaseMetadataError(str(exc)) from exc
+
+    info = doc.optional_map("info")
+    published_version = info.optional_str("version") if info is not None else ""
+    if not published_version:
+        raise PyPIReleaseMetadataError(
+            f"PyPI returned missing version instead of {version!r}"
+        )
+    if published_version != version:
+        raise PyPIReleaseMetadataError(
+            f"PyPI returned version {published_version!r} instead of {version!r}"
+        )
+
+    validated = [
+        decoded
+        for url_entry in doc.optional_map_tuple("urls")
+        if (decoded := _decode_release_file(url_entry)) is not None
+    ]
     if not validated:
         raise PyPIReleaseMetadataError("exact release has no downloadable files yet")
     if len({release_file.filename for release_file in validated}) != len(validated):
@@ -199,38 +322,35 @@ def probe_release_wheel(
 ) -> PyPIReleaseProbe:
     url = release_json_url(project, version)
     try:
-        payload = json.loads(fetcher(url, 30.0).decode("utf-8"))
+        raw_json = fetcher(url, 30.0).decode("utf-8")
     except HTTPError as exc:
         if exc.code == 404:
-            return PyPIReleaseProbe(False, "exact release is not visible yet")
-        return PyPIReleaseProbe(False, f"PyPI returned HTTP {exc.code}")
+            return UnavailablePyPIRelease("exact release is not visible yet")
+        return UnavailablePyPIRelease(f"PyPI returned HTTP {exc.code}")
     except (OSError, ValueError) as exc:
-        return PyPIReleaseProbe(
-            False, f"PyPI probe failed: {type(exc).__name__}: {exc}"
+        return UnavailablePyPIRelease(
+            f"PyPI probe failed: {type(exc).__name__}: {exc}"
         )
 
     try:
-        release_files = _release_files_from_payload(payload, version)
+        release_files = _release_files_from_json(raw_json, version)
     except PyPIReleaseMetadataError as exc:
-        return PyPIReleaseProbe(False, str(exc))
+        return UnavailablePyPIRelease(str(exc))
     published_wheels = tuple(
         release_file
         for release_file in release_files
         if release_file.filename.endswith(".whl")
     )
     if not published_wheels:
-        return PyPIReleaseProbe(
-            False,
-            "exact release is visible but has no published wheel",
+        return UnavailablePyPIRelease(
+            "exact release is visible but has no published wheel"
         )
     selected_wheel = _select_compatible_wheel(published_wheels)
     if selected_wheel is None:
-        return PyPIReleaseProbe(
-            False,
-            "exact release is visible but has no wheel compatible with this platform",
+        return UnavailablePyPIRelease(
+            "exact release is visible but has no wheel compatible with this platform"
         )
-    return PyPIReleaseProbe(
-        True,
+    return AvailablePyPIWheel(
         f"PyPI metadata serves {project}=={version} with a verified wheel",
         selected_wheel.hash_pinned_url,
     )
@@ -245,8 +365,8 @@ def materialize_release_files(
 ) -> tuple[Path, ...]:
     metadata_url = release_json_url(project, version)
     try:
-        payload = json.loads(fetcher(metadata_url, 30.0).decode("utf-8"))
-        release_files = _release_files_from_payload(payload, version)
+        raw_json = fetcher(metadata_url, 30.0).decode("utf-8")
+        release_files = _release_files_from_json(raw_json, version)
         verified_payloads: list[tuple[PyPIReleaseFile, bytes]] = []
         for release_file in release_files:
             raw = fetcher(release_file.url, 60.0)
@@ -280,37 +400,10 @@ def probe_release(
     *,
     fetcher: Callable[[str, float], bytes] = _read_url_bytes,
 ) -> PyPIReleaseProbe:
-    wheel_probe = probe_release_wheel(project, version, fetcher=fetcher)
-    if not wheel_probe.available:
-        return wheel_probe
-    if wheel_probe.wheel_url is None:
-        raise RuntimeError("Available PyPI wheel probe returned no wheel URL.")
-
-    wheel_filename = unquote(urlparse(wheel_probe.wheel_url).path.rsplit("/", 1)[-1])
-    simple_url = simple_project_url(project)
-    try:
-        parser = _SimpleIndexParser()
-        parser.feed(fetcher(simple_url, 30.0).decode("utf-8"))
-    except HTTPError as exc:
-        return PyPIReleaseProbe(
-            False,
-            f"PyPI installer index returned HTTP {exc.code}",
-        )
-    except (OSError, UnicodeError, ValueError) as exc:
-        return PyPIReleaseProbe(
-            False,
-            f"PyPI installer-index probe failed: {type(exc).__name__}: {exc}",
-        )
-
-    if wheel_filename not in parser.filenames:
-        return PyPIReleaseProbe(
-            False,
-            "exact release metadata is visible but the installer index has not propagated it yet",
-        )
-    return PyPIReleaseProbe(
-        True,
-        f"PyPI metadata and installer index serve {project}=={version} with an installable wheel",
-        wheel_probe.wheel_url,
+    return probe_release_wheel(project, version, fetcher=fetcher).verify_installer_index(
+        project,
+        version,
+        fetcher,
     )
 
 
@@ -327,13 +420,12 @@ def wait_for_release(
     deadline = monotonic() + timeout_seconds
     while True:
         result = probe(project, version)
-        if result.available:
+        if not result.failure_diagnostics(project):
             return result
         remaining = deadline - monotonic()
         if remaining <= 0:
-            return PyPIReleaseProbe(
-                False,
-                f"timed out waiting for {project}=={version}; last probe: {result.detail}",
+            return UnavailablePyPIRelease(
+                f"timed out waiting for {project}=={version}; last probe: {result.detail}"
             )
         sleeper(min(poll_interval_seconds, remaining))
 
@@ -351,28 +443,17 @@ class ProjectMetadata:
 
     @classmethod
     def from_pyproject(cls, pyproject_path: Path) -> ProjectMetadata:
-        payload = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
-        match payload:
-            case {"project": {"name": str() as name} as project_section}:
-                raw_deps: tuple[str, ...]
-                match project_section:
-                    case {"dependencies": list() as dep_list}:
-                        raw_deps = tuple(str(d) for d in dep_list)
-                    case _:
-                        raw_deps = ()
-                ver: Version | None
-                match project_section:
-                    case {"version": str() as ver_text}:
-                        ver = Version(ver_text)
-                    case _:
-                        ver = None
-                return cls(
-                    name=name,
-                    version=ver,
-                    dependencies=tuple(Requirement(dep) for dep in raw_deps),
-                    path=pyproject_path,
-                )
-        raise ValueError(f"Malformed [project] table in {pyproject_path}")
+        doc = BoundaryMap.from_toml(pyproject_path)
+        project_section = doc.require_map("project")
+        name = project_section.require_str("name", non_empty=True)
+        raw_deps = project_section.optional_str_tuple("dependencies")
+        raw_ver = project_section.optional_str("version")
+        return cls(
+            name=name,
+            version=Version(raw_ver) if raw_ver else None,
+            dependencies=tuple(Requirement(dep) for dep in raw_deps),
+            path=pyproject_path,
+        )
 
 
 @dataclass(frozen=True)
@@ -380,10 +461,29 @@ class ReleaseCandidate(ProjectMetadata):
     version: Version
 
 
+def _predecessor_probes(version: Version) -> tuple[Version, ...]:
+    probes: list[Version] = [Version("0.0.0.dev0")]
+    if version.is_devrelease:
+        dev_num = version.dev or 0
+        if dev_num > 0:
+            probes.append(Version(f"{version.base_version}.dev{dev_num - 1}"))
+    else:
+        probes.append(Version(f"{version}.dev0"))
+        if not version.is_prerelease:
+            probes.append(Version(f"{version.base_version}rc999999999"))
+    return tuple(probe for probe in probes if probe < version)
+
+
 @dataclass(frozen=True)
 class CandidateRequirementCompatibility:
+    """PEP 440 lattice compatibility between a declared requirement and a local candidate."""
+
     requirement: Requirement
     candidate: ReleaseCandidate
+
+    @property
+    def rejects_candidate(self) -> bool:
+        return not self.accepts_candidate
 
     @property
     def accepts_candidate(self) -> bool:
@@ -395,18 +495,31 @@ class CandidateRequirementCompatibility:
 
     @property
     def requires_candidate_floor(self) -> bool:
-        for specifier in self.requirement.specifier:
-            if specifier.operator not in {">=", "~=", "==", "==="}:
-                continue
-            if specifier.operator == "==" and specifier.version.endswith(".*"):
-                continue
-            try:
-                floor = Version(specifier.version)
-            except ValueError:
-                continue
-            if floor >= self.candidate.version:
-                return True
-        return False
+        specifiers = self.requirement.specifier
+        if not specifiers or not specifiers.contains(self.candidate.version, prereleases=True):
+            return False
+        return all(
+            not specifiers.contains(probe, prereleases=True)
+            for probe in _predecessor_probes(self.candidate.version)
+        )
+
+    @property
+    def breaking_release_boundary(self) -> Version:
+        version = self.candidate.version
+        if version.major == 0:
+            return Version(f"0.{version.minor + 1}.0")
+        return Version(f"{version.major + 1}.0.0")
+
+    @property
+    def excludes_next_breaking_series(self) -> bool:
+        specifiers = self.requirement.specifier
+        if not specifiers:
+            return False
+        boundary = self.breaking_release_boundary
+        return not specifiers.contains(boundary, prereleases=True) and not specifiers.contains(
+            Version("999999.0.0"),
+            prereleases=True,
+        )
 
 
 @dataclass(frozen=True)
@@ -414,12 +527,9 @@ class CandidatePublication:
     project: ReleaseCandidate
     probe: PyPIReleaseProbe
 
-    def verified_wheel_requirement(self) -> str:
-        if not self.probe.available or self.probe.wheel_url is None:
-            raise RuntimeError(
-                f"{self.project.name}=={self.project.version}: {self.probe.detail}"
-            )
-        return self.probe.wheel_url
+    @property
+    def release_label(self) -> str:
+        return f"{self.project.name}=={self.project.version}"
 
 
 @dataclass(frozen=True)
@@ -488,64 +598,114 @@ def _release_source_error(project: ReleaseCandidate) -> str | None:
     return None
 
 
-def validate_local_floors(repo_root: Path) -> tuple[str, ...]:
-    """Validate local ``external/*`` candidate floors when ``external/`` is present."""
+def _build_candidate_inventory(
+    repo_root: Path,
+    *,
+    require_external: bool,
+) -> LocalCandidateInventory:
+    root_project = read_project_metadata(repo_root / "pyproject.toml")
     local_projects = discover_local_projects(repo_root)
     if not local_projects:
-        return ()
-    root_project = read_project_metadata(repo_root / "pyproject.toml")
+        missing_errors = (
+            ("No local candidate projects found under external/*/pyproject.toml",)
+            if require_external
+            else ()
+        )
+        return LocalCandidateInventory(
+            root_project=root_project,
+            projects=(),
+            projects_by_name=MappingProxyType({}),
+            errors=missing_errors,
+        )
     candidates: dict[NormalizedName, ReleaseCandidate] = {}
     errors: list[str] = []
     for project in local_projects:
-        existing = candidates.get(project.canonical_name)
-        if existing is not None:
+        if project.canonical_name in candidates:
+            existing = candidates[project.canonical_name]
             errors.append(
                 f"Duplicate local project {project.name!r}: {existing.path} and {project.path}"
             )
             continue
         candidates[project.canonical_name] = project
 
-    inventory = LocalCandidateInventory(
+    return LocalCandidateInventory(
         root_project=root_project,
         projects=local_projects,
         projects_by_name=MappingProxyType(candidates),
         errors=tuple(errors),
     )
 
+
+def _compatibility_errors(inventory: LocalCandidateInventory) -> tuple[str, ...]:
     root_requirements = {
         canonicalize_name(req.name): req for req in inventory.root_project.dependencies
     }
+    errors: list[str] = []
     for candidate_name, candidate in sorted(inventory.projects_by_name.items()):
-        req = root_requirements.get(candidate_name)
-        if req is None:
+        if candidate_name not in root_requirements:
             errors.append(
-                f"{root_project.name} has no direct dependency on local candidate {candidate.name}=={candidate.version}"
+                f"{inventory.root_project.name} has no direct dependency on local candidate {candidate.name}=={candidate.version}"
             )
             continue
-        compat = CandidateRequirementCompatibility(req, candidate)
-        if not compat.accepts_candidate:
+        req = root_requirements[candidate_name]
+        if not CandidateRequirementCompatibility(req, candidate).accepts_candidate:
             errors.append(
-                f"{root_project.name} requirement {req} excludes local candidate {candidate.name}=={candidate.version}"
-            )
-            continue
-        if candidate.version.is_prerelease:
-            errors.append(
-                f"Local release candidate {candidate.name}=={candidate.version} is a prerelease"
-            )
-        if not compat.requires_candidate_floor:
-            errors.append(
-                f"{root_project.name} requirement {req} does not require floor {candidate.name}>={candidate.version}"
+                f"{inventory.root_project.name} requirement {req} excludes local candidate {candidate.name}=={candidate.version}"
             )
 
     for project in inventory.projects:
         for req in project.dependencies:
-            dep = inventory.projects_by_name.get(canonicalize_name(req.name))
-            if dep is None:
+            dep_key = canonicalize_name(req.name)
+            if dep_key not in inventory.projects_by_name:
                 continue
+            dep = inventory.projects_by_name[dep_key]
             if not CandidateRequirementCompatibility(req, dep).accepts_candidate:
                 errors.append(
                     f"{project.name}=={project.version} requirement {req} excludes local candidate {dep.name}=={dep.version}"
                 )
+    return tuple(errors)
+
+
+def validate_local_candidate_compatibility(
+    repo_root: Path,
+    *,
+    require_external: bool = True,
+) -> tuple[str, ...]:
+    """Validate that root and ``external/*`` candidate versions can resolve together."""
+    inventory = _build_candidate_inventory(repo_root, require_external=require_external)
+    return inventory.errors + _compatibility_errors(inventory)
+
+
+def validate_local_floors(
+    repo_root: Path,
+    *,
+    require_external: bool = False,
+) -> tuple[str, ...]:
+    """Validate installer-facing ``external/*`` floors, stable versions, and v* release tags."""
+    inventory = _build_candidate_inventory(repo_root, require_external=require_external)
+    if not inventory.projects:
+        return inventory.errors
+
+    errors = list(inventory.errors)
+    errors.extend(_compatibility_errors(inventory))
+    root_requirements = {
+        canonicalize_name(req.name): req for req in inventory.root_project.dependencies
+    }
+    for candidate_name, candidate in sorted(inventory.projects_by_name.items()):
+        if candidate.version.is_prerelease:
+            errors.append(
+                f"Local release candidate {candidate.name}=={candidate.version} is a prerelease"
+            )
+        if candidate_name not in root_requirements:
+            continue
+        req = root_requirements[candidate_name]
+        compat = CandidateRequirementCompatibility(req, candidate)
+        if compat.accepts_candidate and not compat.requires_candidate_floor:
+            errors.append(
+                f"{inventory.root_project.name} requirement {req} does not require floor {candidate.name}>={candidate.version}"
+            )
+
+    for project in inventory.projects:
         source_err = _release_source_error(project)
         if source_err is not None:
             errors.append(source_err)
@@ -557,25 +717,26 @@ def wait_for_published_candidates(
     *,
     timeout_seconds: float,
     poll_interval_seconds: float,
+    waiter: Callable[..., PyPIReleaseProbe] = wait_for_release,
+    monotonic: Callable[[], float] = time.monotonic,
 ) -> tuple[CandidatePublication, ...]:
-    deadline = time.monotonic() + timeout_seconds
+    deadline = monotonic() + timeout_seconds
     publications: list[CandidatePublication] = []
     for project in discover_local_projects(repo_root):
-        remaining = deadline - time.monotonic()
+        remaining = deadline - monotonic()
         if remaining <= 0:
-            probe = PyPIReleaseProbe(
-                False,
-                "shared candidate-publication deadline expired before this project could be checked",
+            probe: PyPIReleaseProbe = UnavailablePyPIRelease(
+                "shared candidate-publication deadline expired before this project could be checked"
             )
         else:
-            probe = wait_for_release(
+            probe = waiter(
                 project.name,
                 str(project.version),
                 timeout_seconds=remaining,
                 poll_interval_seconds=poll_interval_seconds,
             )
         publications.append(CandidatePublication(project=project, probe=probe))
-        if not probe.available:
+        if probe.failure_diagnostics(project.name):
             break
     return tuple(publications)
 
@@ -595,7 +756,7 @@ class FirstPartyRequirement:
     def pinned(self, version: str) -> str:
         req = self.requirement
         extras = f"[{','.join(sorted(req.extras))}]" if req.extras else ""
-        marker = f"; {req.marker}" if req.marker is not None else ""
+        marker = f"; {req.marker}" if req.marker else ""
         return f"{req.name}{extras}=={version}{marker}"
 
 
@@ -603,10 +764,13 @@ def release_project_first_party(pyproject_path: Path) -> tuple[FirstPartyRequire
     local = {project.canonical_name for project in discover_local_projects(pyproject_path.parent)}
     if not local:
         return ()
-    dependencies = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))["project"].get("dependencies", ())
+    dependencies = read_project_metadata(pyproject_path).dependencies
+    raw_doc = BoundaryMap.from_toml(pyproject_path)
+    declared_list = raw_doc.require_map("project").optional_str_tuple("dependencies")
+    del dependencies
     return tuple(
         FirstPartyRequirement(declared)
-        for declared in dependencies
+        for declared in declared_list
         if canonicalize_name(Requirement(declared).name) in local
     )
 

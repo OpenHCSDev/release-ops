@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import fnmatch
-import json
 import re
 import shlex
 from pathlib import Path, PurePosixPath
 from zipfile import ZipFile
+
+from release_ops.boundary import (
+    BoundaryDecodeError,
+    BoundaryMap,
+    decode_json_str_tuple,
+)
 
 DEVELOPER_HOME_PATH_PATTERN = re.compile(
     r"(?:/(?:home|Users)/[^/\s'\"]+|[A-Za-z]:\\Users\\[^\\\s'\"]+)"
@@ -15,10 +20,10 @@ DEVELOPER_HOME_PATH_PATTERN = re.compile(
 
 
 def _member_path(base: PurePosixPath, value: str) -> PurePosixPath:
+    if value.startswith("/"):
+        raise ValueError(f"Deployment path escapes the wheel: {value}")
     parts: list[str] = []
     for part in (base / value).parts:
-        if part in {"", "."}:
-            continue
         if part == "..":
             if not parts:
                 raise ValueError(f"Deployment path escapes the wheel: {value}")
@@ -29,38 +34,25 @@ def _member_path(base: PurePosixPath, value: str) -> PurePosixPath:
 
 
 def _compose_build_inputs(document: str) -> tuple[tuple[str, str], ...]:
-    lines = document.splitlines()
+    doc = BoundaryMap.from_yaml_optional(document, context="docker-compose")
+    if doc is None:
+        return ()
+    services = doc.optional_map("services")
+    if services is None:
+        return ()
     builds: list[tuple[str, str]] = []
-    for index, raw_line in enumerate(lines):
-        content = raw_line.split("#", 1)[0].rstrip()
-        if not content:
+    for _service_name, service in services.entries_as_maps():
+        if not service.has("build"):
             continue
-        build_indent = len(content) - len(content.lstrip())
-        stripped = content.strip()
-        if not stripped.startswith("build:"):
-            continue
-        inline_value = stripped.partition(":")[2].strip().strip("'\"")
-        if inline_value:
-            builds.append((inline_value, "Dockerfile"))
-            continue
-        context = "."
-        dockerfile = "Dockerfile"
-        for nested in lines[index + 1 :]:
-            nested_content = nested.split("#", 1)[0].rstrip()
-            if not nested_content:
-                continue
-            nested_indent = len(nested_content) - len(nested_content.lstrip())
-            if nested_indent <= build_indent:
-                break
-            key, separator, value = nested_content.strip().partition(":")
-            if not separator:
-                continue
-            scalar = value.strip().strip("'\"")
-            if key == "context" and scalar:
-                context = scalar
-            elif key == "dockerfile" and scalar:
-                dockerfile = scalar
-        builds.append((context, dockerfile))
+        build_map = service.optional_map("build")
+        if build_map is not None:
+            context = build_map.optional_str("context", default=".").strip() or "."
+            dockerfile = build_map.optional_str("dockerfile", default="Dockerfile").strip() or "Dockerfile"
+            builds.append((context, dockerfile))
+        else:
+            inline_ctx = service.optional_str("build").strip()
+            if inline_ctx:
+                builds.append((inline_ctx, "Dockerfile"))
     return tuple(builds)
 
 
@@ -90,12 +82,16 @@ def _dockerfile_copy_sources(document: str) -> tuple[str, ...]:
             continue
         arguments = arguments.strip()
         if arguments.startswith("["):
-            values = json.loads(arguments)
-            if not isinstance(values, list) or not all(
-                isinstance(value, str) for value in values
-            ):
-                raise ValueError(f"Invalid {instruction} JSON arguments: {arguments}")
-            operands = values
+            try:
+                operands = list(
+                    decode_json_str_tuple(
+                        arguments,
+                        non_empty_items=False,
+                        context=f"Invalid {instruction} JSON arguments",
+                    )
+                )
+            except BoundaryDecodeError as exc:
+                raise ValueError(f"Invalid {instruction} JSON arguments: {arguments}") from exc
         else:
             operands = shlex.split(arguments)
         while operands and operands[0].startswith("--"):
@@ -195,7 +191,7 @@ def validate_wheel_deployment(wheel_path: Path) -> tuple[str, ...]:
                 dockerfile = wheel.read(dockerfile_member).decode("utf-8")
                 try:
                     copy_sources = _dockerfile_copy_sources(dockerfile)
-                except (ValueError, json.JSONDecodeError) as exc:
+                except ValueError as exc:
                     errors.append(f"{dockerfile_member}: {exc}")
                     continue
                 for source in copy_sources:

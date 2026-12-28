@@ -1,23 +1,28 @@
-"""Nominal package identity and version-authority declarations."""
+"""Nominal package identity, version-authority declarations, and CI candidate staging."""
 
 from __future__ import annotations
 
-import ast
 import re
 import subprocess
-import tomllib
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 
 from packaging.utils import NormalizedName, canonicalize_name
 from packaging.version import Version
 
+from release_ops.boundary import (
+    BoundaryDecodeError,
+    BoundaryMap,
+    extract_module_dunder_version,
+)
+
 VERSION_ASSIGNMENT_RE = re.compile(
     r"""(?m)^(__version__\s*(?::\s*str\s*)?=\s*["'])([^"']+)(["'])"""
 )
 STATIC_PEP621_VERSION_RE = re.compile(
-    r"""(?m)^(version\s*=\s*["'])([^"']+)(["'])"""
+    r"""(?m)^(\s*version\s*=\s*["'])([^"']+)(["'])"""
 )
 
 
@@ -53,13 +58,15 @@ class Pep621StaticVersion(VersionAuthority):
         return self.pyproject_path
 
     def read_version(self) -> Version:
-        payload = tomllib.loads(self.pyproject_path.read_text(encoding="utf-8"))
-        project = payload.get("project")
-        if not isinstance(project, dict) or not isinstance(project.get("version"), str):
+        try:
+            doc = BoundaryMap.from_toml(self.pyproject_path)
+            project = doc.require_map("project")
+            raw_version = project.require_str("version", non_empty=True)
+        except BoundaryDecodeError as exc:
             raise VersionAuthorityError(
                 f"{self.pyproject_path} does not declare a static [project].version string."
-            )
-        return Version(project["version"])
+            ) from exc
+        return Version(raw_version)
 
     def write_version(self, new_version: Version) -> None:
         text = self.pyproject_path.read_text(encoding="utf-8")
@@ -101,27 +108,14 @@ class ModuleDunderVersion(VersionAuthority):
     def read_version(self) -> Version:
         if not self.module_path.is_file():
             raise VersionAuthorityError(f"Version module does not exist: {self.module_path}")
-        tree = ast.parse(self.module_path.read_text(encoding="utf-8"), filename=str(self.module_path))
-        for node in tree.body:
-            if isinstance(node, ast.Assign) and any(
-                isinstance(target, ast.Name) and target.id == "__version__"
-                for target in node.targets
-            ):
-                literal = ast.literal_eval(node.value)
-                if isinstance(literal, str):
-                    return Version(literal)
-            elif (
-                isinstance(node, ast.AnnAssign)
-                and isinstance(node.target, ast.Name)
-                and node.target.id == "__version__"
-                and node.value is not None
-            ):
-                literal = ast.literal_eval(node.value)
-                if isinstance(literal, str):
-                    return Version(literal)
-        raise VersionAuthorityError(
-            f"Expected literal __version__ assignment in {self.module_path}."
-        )
+        try:
+            literal = extract_module_dunder_version(
+                self.module_path.read_text(encoding="utf-8"),
+                self.module_path,
+            )
+        except BoundaryDecodeError as exc:
+            raise VersionAuthorityError(str(exc)) from exc
+        return Version(literal)
 
     def write_version(self, new_version: Version) -> None:
         text = self.module_path.read_text(encoding="utf-8")
@@ -150,32 +144,77 @@ class ProjectIdentity:
     def version(self) -> Version:
         return self.authority.read_version()
 
+    @property
+    def import_package_name(self) -> str:
+        return self.canonical_name.replace("-", "_")
 
-def _resolve_dynamic_version_module(repo_root: Path, package_name: str, payload: dict[str, object]) -> Path:
-    tool = payload.get("tool")
-    if isinstance(tool, dict):
-        hatch = tool.get("hatch")
-        if isinstance(hatch, dict):
-            hatch_version = hatch.get("version")
-            if isinstance(hatch_version, dict) and isinstance(hatch_version.get("path"), str):
-                return repo_root / hatch_version["path"]
-        setuptools_cfg = tool.get("setuptools")
-        if isinstance(setuptools_cfg, dict):
-            dynamic_cfg = setuptools_cfg.get("dynamic")
-            if isinstance(dynamic_cfg, dict):
-                ver_cfg = dynamic_cfg.get("version")
-                if isinstance(ver_cfg, dict) and isinstance(ver_cfg.get("attr"), str):
-                    attr_spec: str = ver_cfg["attr"]
-                    mod_name = attr_spec.rsplit(".", 1)[0]
-                    rel_mod = Path(*mod_name.split("."))
-                    for candidate in (
-                        repo_root / "src" / rel_mod / "__init__.py",
-                        repo_root / "src" / rel_mod.with_suffix(".py"),
-                        repo_root / rel_mod / "__init__.py",
-                        repo_root / rel_mod.with_suffix(".py"),
-                    ):
-                        if candidate.is_file():
-                            return candidate
+
+class VersionShowField(Enum):
+    """Named projections of ``ProjectIdentity`` for CLI queries."""
+
+    ALL = "all"
+    NAME = "name"
+    VERSION = "version"
+
+    def format_identity(self, identity: ProjectIdentity) -> str:
+        projections = {
+            VersionShowField.ALL: f"{identity.package_name} {identity.version}",
+            VersionShowField.NAME: identity.package_name,
+            VersionShowField.VERSION: str(identity.version),
+        }
+        return projections[self]
+
+
+def _hatch_version_path(repo_root: Path, tool_section: BoundaryMap) -> Path | None:
+    hatch = tool_section.optional_map("hatch")
+    if hatch is None:
+        return None
+    hatch_ver = hatch.optional_map("version")
+    if hatch_ver is None:
+        return None
+    rel_path = hatch_ver.optional_str("path")
+    return (repo_root / rel_path) if rel_path else None
+
+
+def _setuptools_version_path(repo_root: Path, tool_section: BoundaryMap) -> Path | None:
+    setuptools_cfg = tool_section.optional_map("setuptools")
+    if setuptools_cfg is None:
+        return None
+    dynamic_cfg = setuptools_cfg.optional_map("dynamic")
+    if dynamic_cfg is None:
+        return None
+    ver_cfg = dynamic_cfg.optional_map("version")
+    if ver_cfg is None:
+        return None
+    attr_spec = ver_cfg.optional_str("attr")
+    if not attr_spec:
+        return None
+    mod_name = attr_spec.rsplit(".", 1)[0]
+    rel_mod = Path(*mod_name.split("."))
+    for candidate in (
+        repo_root / "src" / rel_mod / "__init__.py",
+        repo_root / "src" / rel_mod.with_suffix(".py"),
+        repo_root / rel_mod / "__init__.py",
+        repo_root / rel_mod.with_suffix(".py"),
+    ):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def _resolve_dynamic_version_module(
+    repo_root: Path,
+    package_name: str,
+    doc: BoundaryMap,
+) -> Path:
+    tool_section = doc.optional_map("tool")
+    if tool_section is not None:
+        hatch_target = _hatch_version_path(repo_root, tool_section)
+        if hatch_target is not None:
+            return hatch_target
+        setuptools_target = _setuptools_version_path(repo_root, tool_section)
+        if setuptools_target is not None:
+            return setuptools_target
 
     module_slug = canonicalize_name(package_name).replace("-", "_")
     for candidate in (
@@ -195,22 +234,25 @@ def discover_project_identity(repo_root: Path) -> ProjectIdentity:
     pyproject_path = resolved_root / "pyproject.toml"
     if not pyproject_path.is_file():
         raise VersionAuthorityError(f"Missing pyproject.toml in {resolved_root}")
-    payload = tomllib.loads(pyproject_path.read_text(encoding="utf-8"))
+    try:
+        doc = BoundaryMap.from_toml(pyproject_path)
+        project = doc.require_map("project")
+        package_name = project.require_str("name", non_empty=True)
+    except BoundaryDecodeError as exc:
+        raise VersionAuthorityError(f"{pyproject_path} must declare [project].name") from exc
+
     authority: VersionAuthority
-    match payload:
-        case {"project": {"name": str() as package_name, "version": str()}}:
-            authority = Pep621StaticVersion(pyproject_path)
-        case {"project": {"name": str() as package_name, "dynamic": list() as dynamic}} if "version" in dynamic:
-            authority = ModuleDunderVersion(
-                _resolve_dynamic_version_module(resolved_root, package_name, payload)
-            )
-        case {"project": {"name": str()}}:
-            raise VersionAuthorityError(
-                f"{pyproject_path} declares neither static version nor dynamic=['version']."
-            )
-        case _:
-            raise VersionAuthorityError(f"{pyproject_path} must declare [project].name")
-    # Validate readability immediately.
+    if project.has("version"):
+        authority = Pep621StaticVersion(pyproject_path)
+    elif "version" in project.optional_str_tuple("dynamic"):
+        authority = ModuleDunderVersion(
+            _resolve_dynamic_version_module(resolved_root, package_name, doc)
+        )
+    else:
+        raise VersionAuthorityError(
+            f"{pyproject_path} declares neither static version nor dynamic=['version']."
+        )
+
     _ = authority.read_version()
     return ProjectIdentity(
         repository_root=resolved_root,
@@ -218,6 +260,16 @@ def discover_project_identity(repo_root: Path) -> ProjectIdentity:
         canonical_name=canonicalize_name(package_name),
         authority=authority,
     )
+
+
+def stage_ci_candidate_version(repo_root: Path, run_id: str) -> Version:
+    """Rewrite a project's version authority with an ephemeral ``.dev<run_id>`` suffix."""
+    if not run_id.isdigit():
+        raise VersionAuthorityError("CI run identifiers must contain only decimal digits.")
+    identity = discover_project_identity(repo_root)
+    candidate = Version(f"{identity.version}.dev{run_id}")
+    identity.authority.write_version(candidate)
+    return identity.version
 
 
 def bump_project_version(
@@ -229,10 +281,11 @@ def bump_project_version(
     """Advance the project version (default: patch increment) in its single authority."""
     identity = discover_project_identity(repo_root)
     current = identity.version
-    if requested_version is None:
-        target = Version(f"{current.major}.{current.minor}.{current.micro + 1}")
-    else:
-        target = Version(requested_version.removeprefix("v"))
+    target = (
+        Version(f"{current.major}.{current.minor}.{current.micro + 1}")
+        if requested_version is None
+        else Version(requested_version.removeprefix("v"))
+    )
     if target <= current:
         raise VersionAuthorityError(
             f"Target version {target} must be strictly newer than current version {current}."

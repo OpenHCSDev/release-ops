@@ -3,25 +3,18 @@
 from __future__ import annotations
 
 import ast
+import subprocess
 from collections.abc import Sequence
-from functools import singledispatch
 from pathlib import Path
 
 DEFAULT_CANDIDATE_TREES = ("src", "scripts", "benchmark", "tests", ".github")
+EXCLUDED_TOP_DIRS = frozenset(
+    {"external", "vendor", "build", "dist", "docs", "website", "paper", "packaging"}
+)
 BANNED_SYMBOL = "A" + "ny"
 BANNED_CAST_SYMBOL = "ca" + "st"
 TYPING_MODULES = frozenset({"typing", "typing_extensions"})
 QUOTE_PREFIXES = (chr(39), chr(34))
-
-
-@singledispatch
-def _ast_name_id(node: object) -> str | None:
-    return None
-
-
-@_ast_name_id.register(ast.Name)
-def _(node: ast.Name) -> str | None:
-    return node.id
 
 
 class _TypingAnyAstScanner(ast.NodeVisitor):
@@ -92,7 +85,7 @@ class _TypingAnyAstScanner(ast.NodeVisitor):
             )
         elif (
             node.attr == BANNED_CAST_SYMBOL
-            and _ast_name_id(node.value) in self._typing_module_aliases
+            and ast.unparse(node.value) in self._typing_module_aliases
         ):
             self._record(
                 node.lineno,
@@ -154,6 +147,16 @@ def scan_source(source: str, relative_path: Path) -> tuple[str, ...]:
     return tuple(msg for _line, _col, msg in sorted(scanner.violations))
 
 
+def _is_unlisted_python_tree(child: Path, seen: set[Path]) -> bool:
+    if not child.is_dir():
+        return False
+    if child.name.startswith(".") or child.name in EXCLUDED_TOP_DIRS:
+        return False
+    if child.resolve() in seen:
+        return False
+    return (child / "__init__.py").is_file() or any(child.glob("*.py"))
+
+
 def discover_scan_trees(root: Path) -> tuple[Path, ...]:
     found: list[Path] = []
     seen: set[Path] = set()
@@ -162,15 +165,8 @@ def discover_scan_trees(root: Path) -> tuple[Path, ...]:
         if candidate.exists():
             seen.add(candidate.resolve())
             found.append(candidate)
-    # Also include flat top-level Python packages (e.g. openhcs/).
     for child in sorted(root.iterdir()):
-        if (
-            child.is_dir()
-            and not child.name.startswith(".")
-            and child.name not in {"external", "vendor", "build", "dist", "docs", "website", "paper", "packaging"}
-            and child.resolve() not in seen
-            and ((child / "__init__.py").is_file() or any(child.glob("*.py")))
-        ):
+        if _is_unlisted_python_tree(child, seen):
             seen.add(child.resolve())
             found.append(child)
     return tuple(found)
@@ -205,8 +201,6 @@ def scan_repository(root: Path, targets: Sequence[Path] = ()) -> tuple[str, ...]
 
 
 def _read_git_blob_text(repo: Path, revision: str, rel_posix: str) -> str | None:
-    import subprocess
-
     probe = subprocess.run(
         ("git", "-C", str(repo), "cat-file", "-e", f"{revision}:{rel_posix}"),
         capture_output=True,
@@ -224,8 +218,6 @@ def _read_git_blob_text(repo: Path, revision: str, rel_posix: str) -> str | None
 
 def ratchet_repository(repo: Path, *, base: str, head: str) -> tuple[str, ...]:
     """Ensure changed Python files between ``base`` and ``head`` add zero new Any/cast usages."""
-    import subprocess
-
     resolved_repo = repo.resolve()
     resolved_base = (
         subprocess.run(

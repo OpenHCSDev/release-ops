@@ -154,3 +154,38 @@ def test_select_successful_job_baseline_picks_newest_ancestor() -> None:
         is_ancestor=lambda cand, head: (cand, head) == ("parent", "head"),
     )
     assert selected == AncestorWorkflowRun(run_id=10, head_sha="parent")
+
+
+def test_r1_assessment_report_projection_and_publish_workflow_discovery(tmp_path: Path) -> None:
+    from release_ops.audit.refactor_r1 import R1Comparison, R1Count, R1EmptyReportScope
+    from release_ops.readiness import discover_declared_release_workflows
+
+    import json
+
+    empty = R1EmptyReportScope(base="a" * 40, head="b" * 40, changed=("pkg/gone.py",))
+    empty_json = json.dumps(empty.to_report(), sort_keys=True)
+    assert empty.reason == "no_surviving_changed_python"
+    assert empty.increased == ()
+    assert '"reason": "no_surviving_changed_python"' in empty_json
+    assert '"changed": ["pkg/gone.py"]' in empty_json
+
+    comp = R1Comparison(
+        base="a" * 40,
+        head="b" * 40,
+        changed=("pkg/mod.py",),
+        before=(R1Count("mapping_read", "pkg/mod.py", 1),),
+        after=(R1Count("mapping_read", "pkg/mod.py", 3),),
+    )
+    assert comp.increased == (R1Count("mapping_read", "pkg/mod.py", 2),)
+    comp_json = json.dumps(comp.to_report(), sort_keys=True)
+    assert '"increased": [{"check": "mapping_read", "count": 2, "file": "pkg/mod.py"}]' in comp_json
+
+    assert discover_declared_release_workflows(tmp_path) == ("CI",)
+    wf_dir = tmp_path / ".github" / "workflows"
+    wf_dir.mkdir(parents=True, exist_ok=True)
+    sha = "a" * 40
+    (wf_dir / "publish.yml").write_text(
+        f'name: Publish\non: push\njobs:\n  verify:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: OpenHCSDev/release-ops/actions/verify-release-commit@{sha}\n        with:\n          required_workflows: \'["integration-tests.yml", "docs.yml"]\'\n',
+        encoding="utf-8",
+    )
+    assert discover_declared_release_workflows(tmp_path) == ("integration-tests.yml", "docs.yml")
