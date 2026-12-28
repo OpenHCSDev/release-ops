@@ -45,4 +45,6 @@ runs:
         GITHUB_TOKEN: ${{ inputs.github_token }}
 
     - name: Publish distributions to PyPI via Trusted Publishing OIDC
-      uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+      shell: bash
+      run: |
+        release-ops publish-oidc dist/*

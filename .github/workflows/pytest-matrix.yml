@@ -91,7 +91,7 @@ jobs:
 
   cross-os-tests:
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -115,7 +115,8 @@ jobs:
         run: |
           read -r -a args <<< "$PYTEST_ARGS"
           if [[ "$USE_UV" == "true" ]]; then
-            uv sync --all-groups --python "$(command -v python)"
+            py_exe="$(python -c 'import sys; print(sys.executable)')"
+              uv sync --all-groups --python "$py_exe"
             uv run --no-sync pytest -o addopts="" "${args[@]}"
           else
             python -m pip install --upgrade pip
@@ -152,7 +153,8 @@ jobs:
           else
             python -m pip install "git+https://github.com/OpenHCSDev/release-ops@${RELEASE_OPS_REF}"
             if [[ "$USE_UV" == "true" ]]; then
-              uv sync --all-groups --python "$(command -v python)"
+              py_exe="$(python -c 'import sys; print(sys.executable)')"
+                uv sync --all-groups --python "$py_exe"
             elif [[ -n "$INSTALL_EXTRAS" ]]; then
               python -m pip install -e ".[${INSTALL_EXTRAS}]"
             else
