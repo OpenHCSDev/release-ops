@@ -66,7 +66,8 @@ jobs:
           USE_UV: ${{ inputs.use_uv }}
         run: |
           if [[ "$USE_UV" == "true" ]]; then
-            uv sync --all-groups --python "$(command -v python)"
+            py_exe="$(python -c 'import sys; print(sys.executable)')"
+            uv sync --all-groups --python "$py_exe"
           else
             python -m pip install --upgrade pip
             if [[ -n "$INSTALL_EXTRAS" ]]; then
