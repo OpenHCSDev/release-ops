@@ -29,7 +29,7 @@ def check_repository_workflows(repo_root: Path) -> tuple[str, ...]:
             yaml_files.extend(sorted(actions_dir.glob("*/action.y*ml")))
 
     for yaml_path in yaml_files:
-        rel_path = yaml_path.relative_to(resolved_root)
+        rel_path = yaml_path.relative_to(resolved_root).as_posix()
         raw_text = yaml_path.read_text(encoding="utf-8")
         for line_number, line in enumerate(raw_text.splitlines(), start=1):
             match = USES_LINE.match(line)
