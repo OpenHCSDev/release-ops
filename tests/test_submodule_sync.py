@@ -170,12 +170,13 @@ def test_plan_and_execute_topological_releases_end_to_end(tmp_path: Path) -> Non
     _git(gamma, "push", "origin", "main")
     _git(gamma, "checkout", "--detach", gamma_old)
 
-    planned = {step.name: step for step in plan_origin_main_sync(workspace)}
-    assert isinstance(planned["alpha"].disposition, PatchBumpDisposition)
-    assert planned["alpha"].planned_version == Version("0.1.1")
-    assert isinstance(planned["beta"].disposition, AlreadyReleasedDisposition)
-    assert isinstance(planned["gamma"].disposition, AlreadyReleasedDisposition)
-    assert planned["gamma"].gitlink_changed is True
+    alpha_step, beta_step, gamma_step = plan_origin_main_sync(workspace)
+    assert (alpha_step.name, beta_step.name, gamma_step.name) == ("alpha", "beta", "gamma")
+    assert isinstance(alpha_step.disposition, PatchBumpDisposition)
+    assert alpha_step.planned_version == Version("0.1.1")
+    assert isinstance(beta_step.disposition, AlreadyReleasedDisposition)
+    assert isinstance(gamma_step.disposition, AlreadyReleasedDisposition)
+    assert gamma_step.gitlink_changed is True
 
     _git(beta, "checkout", "main")
     write_package_version(beta / "pyproject.toml", Version("0.2.1"))
@@ -183,16 +184,17 @@ def test_plan_and_execute_topological_releases_end_to_end(tmp_path: Path) -> Non
     _git(beta, "commit", "-m", "Pre-bump beta 0.2.1")
     _git(beta, "push", "origin", "main")
 
-    planned2 = {step.name: step for step in plan_origin_main_sync(workspace)}
-    assert isinstance(planned2["beta"].disposition, UntaggedDeclaredVersionDisposition)
-    assert planned2["beta"].planned_version == Version("0.2.1")
+    _, beta_step2, _ = plan_origin_main_sync(workspace)
+    assert beta_step2.name == "beta"
+    assert isinstance(beta_step2.disposition, UntaggedDeclaredVersionDisposition)
+    assert beta_step2.planned_version == Version("0.2.1")
 
     completed = execute_topological_releases(workspace, push=False)
-    assert {step.name: str(step.planned_version) for step in completed} == {
-        "alpha": "0.1.1",
-        "beta": "0.2.1",
-        "gamma": "0.3.0",
-    }
+    assert [(step.name, str(step.planned_version)) for step in completed] == [
+        ("alpha", "0.1.1"),
+        ("beta", "0.2.1"),
+        ("gamma", "0.3.0"),
+    ]
     assert validate_local_floors(workspace, require_external=True) == ()
     assert _git(alpha, "cat-file", "-t", "refs/tags/v0.1.1") == "tag"
     assert _git(beta, "cat-file", "-t", "refs/tags/v0.2.1") == "tag"
