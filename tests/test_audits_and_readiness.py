@@ -160,12 +160,14 @@ def test_r1_assessment_report_projection_and_publish_workflow_discovery(tmp_path
     from release_ops.audit.refactor_r1 import R1Comparison, R1Count, R1EmptyReportScope
     from release_ops.readiness import discover_declared_release_workflows
 
+    import json
+
     empty = R1EmptyReportScope(base="a" * 40, head="b" * 40, changed=("pkg/gone.py",))
-    empty_report = empty.to_report()
+    empty_json = json.dumps(empty.to_report(), sort_keys=True)
     assert empty.reason == "no_surviving_changed_python"
     assert empty.increased == ()
-    assert empty_report["reason"] == "no_surviving_changed_python"
-    assert empty_report["changed"] == ["pkg/gone.py"]
+    assert '"reason": "no_surviving_changed_python"' in empty_json
+    assert '"changed": ["pkg/gone.py"]' in empty_json
 
     comp = R1Comparison(
         base="a" * 40,
@@ -175,8 +177,8 @@ def test_r1_assessment_report_projection_and_publish_workflow_discovery(tmp_path
         after=(R1Count("mapping_read", "pkg/mod.py", 3),),
     )
     assert comp.increased == (R1Count("mapping_read", "pkg/mod.py", 2),)
-    comp_report = comp.to_report()
-    assert comp_report["increased"] == [{"check": "mapping_read", "file": "pkg/mod.py", "count": 2}]
+    comp_json = json.dumps(comp.to_report(), sort_keys=True)
+    assert '"increased": [{"check": "mapping_read", "count": 2, "file": "pkg/mod.py"}]' in comp_json
 
     assert discover_declared_release_workflows(tmp_path) == ("CI",)
     wf_dir = tmp_path / ".github" / "workflows"

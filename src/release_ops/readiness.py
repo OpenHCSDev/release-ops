@@ -571,9 +571,10 @@ def git_is_ancestor(repo_root: Path, candidate_sha: str, head_sha: str) -> bool:
 
 
 def workflow_file_from_environment(environ: Mapping[str, str]) -> str:
-    if "GITHUB_WORKFLOW_REF" not in environ or not environ["GITHUB_WORKFLOW_REF"]:
+    ref_key = "GITHUB_WORKFLOW_REF"
+    if ref_key not in environ or not environ[ref_key]:
         raise RuntimeError("Required GitHub Actions environment variable is absent: GITHUB_WORKFLOW_REF")
-    workflow_ref = environ["GITHUB_WORKFLOW_REF"]
+    workflow_ref = environ[ref_key]
     workflow_path = workflow_ref.split("@", maxsplit=1)[0]
     workflow_file = PurePosixPath(workflow_path).name
     if not workflow_file:

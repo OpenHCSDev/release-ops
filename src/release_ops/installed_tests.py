@@ -59,9 +59,10 @@ def _remove_checkout_import_paths(repo_root: Path) -> None:
 
 def _resolved_package_path(package_name: str) -> Path:
     spec = importlib.util.find_spec(package_name)
-    if spec is None or spec.origin is None:
+    origin = "" if spec is None else (spec.origin or "")
+    if not origin:
         raise RuntimeError(f"Installed package {package_name!r} is not importable")
-    return Path(spec.origin).resolve()
+    return Path(origin).resolve()
 
 
 def run_installed_pytest(
@@ -91,7 +92,8 @@ def run_installed_pytest(
 
     import pytest
 
-    os.environ["PYTHONSAFEPATH"] = "1"
+    safe_path_key = "PYTHONSAFEPATH"
+    os.environ[safe_path_key] = "1"
     env_key = f"{import_name.upper()}_REPOSITORY_ROOT"
     if env_key not in os.environ:
         os.environ[env_key] = str(resolved_repo)

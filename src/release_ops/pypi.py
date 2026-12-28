@@ -482,6 +482,10 @@ class CandidateRequirementCompatibility:
     candidate: ReleaseCandidate
 
     @property
+    def rejects_candidate(self) -> bool:
+        return not self.accepts_candidate
+
+    @property
     def accepts_candidate(self) -> bool:
         specifiers = self.requirement.specifier
         return not specifiers or specifiers.contains(

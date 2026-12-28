@@ -577,7 +577,7 @@ def _select_disposition(
             dependencies=(),
             path=candidate.path,
         )
-        if not CandidateRequirementCompatibility(requirement, dep_candidate).accepts_candidate:
+        if CandidateRequirementCompatibility(requirement, dep_candidate).rejects_candidate:
             return PatchBumpDisposition(changed_paths=("pyproject.toml",))
 
     return AlreadyReleasedDisposition()

@@ -220,8 +220,9 @@ class _ModuleDunderVersionVisitor(ast.NodeVisitor):
             self.values.append(node.value)
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        if node.value is not None and ast.unparse(node.target) == "__version__":
-            self.values.append(node.value)
+        value = node.value
+        if value is not None and ast.unparse(node.target) == "__version__":
+            self.values.append(value)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         del node
