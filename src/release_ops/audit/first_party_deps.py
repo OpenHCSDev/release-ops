@@ -302,7 +302,8 @@ def _read_https_bytes(
     timeout: float = 30.0,
 ) -> bytes:
     parsed = urlparse(url)
-    if parsed.scheme != "https" or not parsed.hostname:
+    hostname = parsed.hostname or ""
+    if parsed.scheme != "https" or not hostname:
         raise ValueError(f"Expected HTTPS URL, got {url!r}")
     req = Request(url, headers=dict(headers))
     with urlopen(req, timeout=timeout) as response:
@@ -313,10 +314,12 @@ def _read_https_bytes(
 def _resolve_github_token(explicit_token: str = "") -> str:
     if explicit_token.strip():
         return explicit_token.strip()
+    env_Snapshot = dict(os.environ)
     for env_key in ("GH_TOKEN", "GITHUB_TOKEN"):
-        candidate = os.environ.get(env_key, "").strip()
-        if candidate:
-            return candidate
+        if env_key in env_Snapshot:
+            candidate = env_Snapshot[env_key].strip()
+            if candidate:
+                return candidate
     return ""
 
 
@@ -351,14 +354,16 @@ def probe_upstream_first_party_status(
             f"PyPI query failed: {type(exc).__name__}: {exc}",
         )
 
-    gh_headers: dict[str, str] = {
-        "Accept": "application/vnd.github+json",
-        "User-Agent": "openhcsdev-release-ops",
-        "X-GitHub-Api-Version": "2022-11-28",
-    }
     resolved_token = _resolve_github_token(github_token)
-    if resolved_token:
-        gh_headers["Authorization"] = f"Bearer {resolved_token}"
+    auth_headers = (("Authorization", f"Bearer {resolved_token}"),) if resolved_token else ()
+    gh_headers: dict[str, str] = dict(
+        (
+            ("Accept", "application/vnd.github+json"),
+            ("User-Agent", "openhcsdev-release-ops"),
+            ("X-GitHub-Api-Version", "2022-11-28"),
+            *auth_headers,
+        )
+    )
 
     compare_url = (
         f"{GITHUB_API_REPOS_BASE_URL}/{github_repository}/compare/"

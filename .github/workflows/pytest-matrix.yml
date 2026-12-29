@@ -14,9 +14,14 @@ on:
         default: '["3.11", "3.12", "3.13"]'
         type: string
       cross_os_python_version:
-        description: "Python version tested on windows-latest and macos-latest"
+        description: "Python version tested on Windows and macOS runners"
         required: false
         default: "3.12"
+        type: string
+      macos_runner:
+        description: "GitHub-hosted macOS runner label (defaults to macos-15-intel to avoid arm64 queue starvation)"
+        required: false
+        default: "macos-15-intel"
         type: string
       install_extras:
         description: "Optional package extras to install (e.g. 'dev')"
@@ -95,7 +100,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        os: ["windows-latest", "${{ inputs.macos_runner }}"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
