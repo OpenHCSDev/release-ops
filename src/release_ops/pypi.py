@@ -700,7 +700,12 @@ def validate_local_floors(
             continue
         req = root_requirements[candidate_name]
         compat = CandidateRequirementCompatibility(req, candidate)
-        if compat.accepts_candidate and not compat.requires_candidate_floor:
+        if any(spec.operator != ">=" for spec in req.specifier) or len(req.specifier) != 1:
+            errors.append(
+                f"{inventory.root_project.name} requirement {req} pins or caps first-party package "
+                f"{candidate.name}; declare open floor {candidate.name}>={candidate.version}"
+            )
+        elif compat.accepts_candidate and not compat.requires_candidate_floor:
             errors.append(
                 f"{inventory.root_project.name} requirement {req} does not require floor {candidate.name}>={candidate.version}"
             )
@@ -757,7 +762,7 @@ class FirstPartyRequirement:
         req = self.requirement
         extras = f"[{','.join(sorted(req.extras))}]" if req.extras else ""
         marker = f"; {req.marker}" if req.marker else ""
-        return f"{req.name}{extras}=={version}{marker}"
+        return f"{req.name}{extras}>={version}{marker}"
 
 
 def release_project_first_party(pyproject_path: Path) -> tuple[FirstPartyRequirement, ...]:

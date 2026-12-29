@@ -109,7 +109,7 @@ def test_rewrite_requirement_floor_preserves_extras_caps_and_markers() -> None:
             targets,
             tighten_existing_compatible=True,
         )
-        == "arraybridge>=0.5.3,<0.6"
+        == "arraybridge>=0.5.3"
     )
     rewritten = rewrite_requirement_floor(
         "arraypipe[mcp,qt]>=0.50.14; python_version >= '3.12'",

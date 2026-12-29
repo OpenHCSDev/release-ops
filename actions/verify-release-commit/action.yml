@@ -65,6 +65,9 @@ runs:
         if [[ "$OWNER_OVERRIDE" == "true" ]]; then
           echo "::warning::Owner override declared in annotated tag: skipping exact-commit CI gate check."
         else
+          if [[ -f pyproject.toml ]]; then
+            release-ops check-first-party-deps
+          fi
           release-ops readiness \
             --repository "$GITHUB_REPOSITORY" \
             --commit "$RELEASE_SHA" \

@@ -11,6 +11,10 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from release_ops.audit.action_pinning import check_repository_workflows
+from release_ops.audit.first_party_deps import (
+    check_first_party_dependencies,
+    sync_first_party_dependencies,
+)
 from release_ops.audit.no_typing_any import ratchet_repository, scan_repository
 from release_ops.audit.refactor_r1 import run_r1_cli
 from release_ops.audit.wheel_deployment import validate_wheel_deployment
@@ -52,6 +56,7 @@ from release_ops.readiness import (
     workflow_file_from_environment,
 )
 from release_ops.submodule_sync import (
+    _refresh_tracked_uv_lock_if_present,
     SubmoduleSyncStep,
     execute_topological_releases,
     parse_selected_packages,
@@ -342,6 +347,37 @@ def _cmd_action_pins(args: argparse.Namespace) -> int:
         return 1
     print("action-pinning check passed: 0 violations")
     return 0
+
+
+def _cmd_check_first_party_deps(args: argparse.Namespace) -> int:
+    pyproject_path: Path = args.pyproject.resolve()
+    if not pyproject_path.is_file():
+        print(f"No pyproject.toml at {pyproject_path}; skipping first-party dependency check.")
+        return 0
+    violations = check_first_party_dependencies(pyproject_path)
+    for violation in violations:
+        print(violation)
+    if violations:
+        print(
+            f"OpenHCSDev first-party dependency policy failed: {len(violations)} violation(s). "
+            "Release any drifted upstream main branch to PyPI, then run `release-ops sync-first-party-deps`."
+        )
+        return 1
+    print("All OpenHCSDev first-party dependencies use unpinned latest-main PyPI floors.")
+    return 0
+
+
+def _cmd_sync_first_party_deps(args: argparse.Namespace) -> int:
+    pyproject_path: Path = args.pyproject.resolve()
+    changes = sync_first_party_dependencies(pyproject_path)
+    if changes:
+        for change in changes:
+            print(change)
+        if args.refresh_lock:
+            _refresh_tracked_uv_lock_if_present(pyproject_path.parent)
+    else:
+        print("OpenHCSDev first-party dependency floors are already up to date.")
+    return _cmd_check_first_party_deps(args)
 
 
 def _cmd_r1(args: argparse.Namespace) -> int:
@@ -648,6 +684,21 @@ def build_parser() -> argparse.ArgumentParser:
     p_act = sub.add_parser("check-action-pins", help="Verify immutable workflow action pins.")
     p_act.add_argument("--root", type=Path, default=Path("."))
     p_act.set_defaults(handler=_cmd_action_pins)
+
+    p_fp_check = sub.add_parser(
+        "check-first-party-deps",
+        help="Enforce unpinned latest-main OpenHCSDev first-party dependency floors.",
+    )
+    p_fp_check.add_argument("--pyproject", type=Path, default=Path("pyproject.toml"))
+    p_fp_check.set_defaults(handler=_cmd_check_first_party_deps)
+
+    p_fp_sync = sub.add_parser(
+        "sync-first-party-deps",
+        help="Update all OpenHCSDev dependencies in pyproject.toml to unpinned latest-main PyPI floors.",
+    )
+    p_fp_sync.add_argument("--pyproject", type=Path, default=Path("pyproject.toml"))
+    p_fp_sync.add_argument("--no-uv-lock", dest="refresh_lock", action="store_false", default=True)
+    p_fp_sync.set_defaults(handler=_cmd_sync_first_party_deps)
 
     p_r1 = sub.add_parser("check-r1", help="Compare changed-file NRA R1 counts.")
     p_r1.add_argument("--root", type=Path, default=Path("."))
