@@ -93,6 +93,19 @@ class BoundaryMap:
     def has(self, key: str) -> bool:
         return key in self._data
 
+    def keys(self) -> tuple[str, ...]:
+        return tuple(self._data.keys())
+
+    def optional_string_elements(self, key: str) -> tuple[str, ...]:
+        if key not in self._data:
+            return ()
+        items = _require_raw_list(self._data[key], context=f"{self.context}.{key}")
+        return tuple(
+            _require_raw_str(item, context=f"{self.context}.{key}[]")
+            for item in items
+            if not _as_raw_dict(item)
+        )
+
     def raw_value(self, key: str) -> object:
         if key not in self._data:
             raise BoundaryDecodeError(f"{self.context} missing required key {key!r}.")

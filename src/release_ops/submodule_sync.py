@@ -162,7 +162,7 @@ def rewrite_requirement_floor(
     *,
     tighten_existing_compatible: bool,
 ) -> str:
-    """Raise a first-party requirement's lower bound while preserving caps, extras, and markers."""
+    """Rewrite a first-party requirement to an open ``>=target_version`` floor without upper caps."""
     requirement = Requirement(declared_requirement)
     dep_key = canonicalize_name(requirement.name)
     if dep_key not in target_versions:
@@ -176,31 +176,17 @@ def rewrite_requirement_floor(
         path=Path("pyproject.toml"),
     )
     compatibility = CandidateRequirementCompatibility(requirement, candidate)
-    if tighten_existing_compatible:
-        if compatibility.accepts_candidate and compatibility.requires_candidate_floor:
+    has_single_open_floor = tuple(spec.operator for spec in requirement.specifier) == (">=",)
+    if has_single_open_floor:
+        if tighten_existing_compatible:
+            if compatibility.accepts_candidate and compatibility.requires_candidate_floor:
+                return declared_requirement
+        elif compatibility.accepts_candidate:
             return declared_requirement
-    elif compatibility.accepts_candidate:
-        return declared_requirement
 
-    zero_probe = Version("0.0.0dev0")
-    infinity_probe = Version("999999.0.0")
-    kept_clauses: list[str] = []
-    for specifier in requirement.specifier:
-        clause_set = SpecifierSet(str(specifier))
-        if not clause_set.contains(zero_probe, prereleases=True):
-            continue
-        if clause_set.contains(infinity_probe, prereleases=True) or clause_set.contains(
-            target_version,
-            prereleases=True,
-        ):
-            kept_clauses.append(str(specifier))
-        else:
-            kept_clauses.append(f"<{compatibility.breaking_release_boundary}")
-
-    all_clauses = [f">={target_version}", *sorted(kept_clauses)]
     extras = f"[{','.join(sorted(requirement.extras))}]" if requirement.extras else ""
     marker = f"; {requirement.marker}" if requirement.marker else ""
-    return f"{requirement.name}{extras}{','.join(all_clauses)}{marker}"
+    return f"{requirement.name}{extras}>={target_version}{marker}"
 
 
 def _replace_quoted_literal(text: str, old_value: str, new_value: str, path: Path) -> str:

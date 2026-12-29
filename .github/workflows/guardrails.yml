@@ -68,6 +68,14 @@ jobs:
       - name: Enforce immutable GitHub Action SHA pins
         run: release-ops check-action-pins
 
+      - name: Enforce unpinned latest-main OpenHCSDev dependency floors
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ -f pyproject.toml ]]; then
+            release-ops check-first-party-deps
+          fi
+
       - name: Enforce zero-tolerance typing.Any and typing.cast AST ban
         run: release-ops check-no-typing-any
 

@@ -133,4 +133,4 @@ def test_first_party_floor_validation_and_pin_apply(tmp_path: Path) -> None:
     pins = release_project_resolve(root_pyproject)
     assert pins == {"leaf-pkg": "0.4.2"}
     release_project_apply(root_pyproject, pins)
-    assert '"leaf-pkg==0.4.2"' in root_pyproject.read_text(encoding="utf-8")
+    assert '"leaf-pkg>=0.4.2"' in root_pyproject.read_text(encoding="utf-8")

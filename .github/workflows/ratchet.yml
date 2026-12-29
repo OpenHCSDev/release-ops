@@ -63,6 +63,14 @@ jobs:
       - name: Enforce immutable GitHub Action SHA pins
         run: release-ops check-action-pins
 
+      - name: Enforce unpinned latest-main OpenHCSDev dependency floors
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ -f pyproject.toml ]]; then
+            release-ops check-first-party-deps
+          fi
+
       - name: Enforce monotonic non-increasing typing.Any/cast ratchet and agent-comms ratchet
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
