@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import importlib.util
+
 import hashlib
 import sys
 import json
@@ -297,20 +299,26 @@ def test_installed_smoke_harness_verifies_package_and_writes_evidence(tmp_path: 
         )
         == 0
     )
-    assert not (Path(__file__).resolve().parents[1] / "docs" / "source" / "conf.py").exists()
-    assert (
-        release_ops_main(
-            [
-                "build-docs",
-                "--root",
-                str(Path(__file__).resolve().parents[1]),
-                "--output",
-                str(tmp_path / "ro_docs_html"),
-            ]
+    repo_root = Path(__file__).resolve().parents[1]
+    assert not (repo_root / "docs" / "source" / "conf.py").exists()
+    sphinx_ns: dict[str, object] = {}
+    configure_sphinx(sphinx_ns, repo_root)
+    assert sphinx_ns["project"] == "release-ops"
+    assert sphinx_ns["html_theme"] == "sphinx_rtd_theme"
+    if importlib.util.find_spec("sphinx") is not None:
+        assert (
+            release_ops_main(
+                [
+                    "build-docs",
+                    "--root",
+                    str(repo_root),
+                    "--output",
+                    str(tmp_path / "ro_docs_html"),
+                ]
+            )
+            == 0
         )
-        == 0
-    )
-    assert (tmp_path / "ro_docs_html" / "index.html").is_file()
+        assert (tmp_path / "ro_docs_html" / "index.html").is_file()
 
     checkout_only = tmp_path / "checkout_only_root"
     checkout_only.mkdir()
