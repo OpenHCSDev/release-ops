@@ -1,7 +1,7 @@
 [
   {
     "path": "README.md",
-    "source_sha256": "c3a2752cca98bf5d4cea4f3ed2ea1a2b089aabd01dce7054ea0b0b49964a4871",
+    "source_sha256": "7f9887d41404110dcfd7326162ef08553255536ee3b90d88d589d2e030d4c18a",
     "audience": [
       "OpenHCSDev maintainers",
       "package integrators"
@@ -11,7 +11,7 @@
     "authority": [
       {
         "path": "src/release_ops/cli.py",
-        "sha256": "c5a83c17c36625d2530c29471f0fb62f788af5e293818ea15269864c1d3cd738",
+        "sha256": "47aeffa69207de75dabfa8254740966b37d96cab76b348c3a494f1abaf3b33c2",
         "symbols": [
           "build_parser"
         ],
@@ -44,8 +44,8 @@
     "authority": [
       {
         "path": "src/release_ops/__init__.py",
-        "sha256": "d8ecb2b31a28b5cf9b7cf804abc4ce352c1360304bf91ed0639f1d22a427e7d5",
-        "role": "Defines package scope and version authority projected by Sphinx conf.py."
+        "sha256": "7b8b39f6a5a4ce19370b69654ec1680cc245dbfc1356690e74cafd5c1efe1442",
+        "role": "Defines package scope and version authority projected by zero-copy Sphinx build-docs."
       }
     ],
     "findings": [],
@@ -88,7 +88,7 @@
   },
   {
     "path": "docs/source/how_to/wire_workflows.rst",
-    "source_sha256": "01b92da2f0e8419ed0ff2aacebc0b6a6d8ec412d766e1702f1e014c1434f513b",
+    "source_sha256": "73890210d248a96475a1fc312ded899c6a7be64bbc0f94f736a6c07702e05205",
     "audience": [
       "repository maintainers"
     ],

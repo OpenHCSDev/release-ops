@@ -8,7 +8,7 @@ Single-owner typed release tooling, structural guardrails, installed-wheel integ
   - **Release & Dependency Authority**: `version show|bump|stage-candidate`, `readiness`, `verify-tag`, `cut`, `wait-pypi`, `check-floors`, `list-local-projects`, `pin-deps resolve|apply`, `sync-submodules plan|sync|release`, `publish-oidc`, `validate-wheel`, `sign-windows-wheel`, `resolve-baseline`
   - **Structural & AST Guardrails**: `check-no-typing-any`, `check-no-typing-any-ratchet`, `check-action-pins`, `check-first-party-deps`, `sync-first-party-deps`, `check-r1`, `check-test-slop`
   - **Installed-Wheel Integration & Smoke Harness**: `install-candidate`, `run-installed-tests`, `smoke-installed`
-  - **Diataxis Documentation & Introspection**: `validate-docs` (`--require-audit`, `--require-quadrants`, `--authority-digest`), plus Sphinx extension `release_ops.sphinx_ext` (`configure_sphinx`, `openhcsdev-dataclass-fields`, `openhcsdev-family-members`)
+  - **Zero-Copy Diataxis Documentation & Introspection**: `validate-docs` (`--require-audit`, `--require-quadrants`, `--authority-digest`), `build-docs` (projects Sphinx configuration directly from `pyproject.toml` with zero checked-in `conf.py`), and Sphinx extension `release_ops.sphinx_ext` (`configure_sphinx`, `openhcsdev-dataclass-fields`, `openhcsdev-family-members`)
   - **Zero-Copy Project Websites & Galleries**: `validate-gallery`, `build-website` (projects shared templates from `release_ops.templates.website` + `pyproject.toml` with optional file-level overrides under `website/`)
   - **Android Qt6 Packaging**: `android spec|toolchain|closure|assemble|bundle-check|verify-apk|build`
 - **Composite Actions (`actions/*`)**:

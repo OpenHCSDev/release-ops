@@ -129,4 +129,4 @@ jobs:
           QT_QPA_PLATFORM: offscreen
           DOCS_SOURCE_DIR: ${{ inputs.docs_source_dir }}
         run: |
-          python -m sphinx             -E -W --keep-going -b html             "$DOCS_SOURCE_DIR" "$RUNNER_TEMP/sphinx-html"
+          release-ops build-docs --doc-root "$DOCS_SOURCE_DIR" --output "$RUNNER_TEMP/sphinx-html"

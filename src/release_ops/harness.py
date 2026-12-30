@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Sequence
+from collections.abc import MutableMapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -225,9 +225,15 @@ def _isolated_probe_env(work_dir: Path, forbidden_root: Path) -> dict[str, str]:
     )
     if clean_entries:
         env.update({"PYTHONPATH": os.pathsep.join(clean_entries)})
-    if sys.platform.startswith("linux") and "QT_QPA_PLATFORM" not in env:
-        env.update({"QT_QPA_PLATFORM": "offscreen"})
+    ensure_headless_qt_environment(env)
     return env
+
+
+def ensure_headless_qt_environment(env: MutableMapping[str, str]) -> None:
+    """Default Qt to offscreen rendering on headless Linux when unset."""
+    qt_key = "QT_QPA_PLATFORM"
+    if sys.platform.startswith("linux") and qt_key not in env:
+        env.update({qt_key: "offscreen"})
 
 
 def run_installed_smoke(
