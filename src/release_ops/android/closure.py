@@ -59,7 +59,7 @@ def compute_apk_closure(
     output_path: Path,
 ) -> ClosureManifest:
     """Execute ``spec``'s startup & DeclaredFamily discovery in an isolated temp environment."""
-    resolved_python = runtime_python.resolve()
+    resolved_python = runtime_python.absolute()
     if not resolved_python.is_file():
         raise AndroidPackagingError(f"Runtime Python executable not found: {resolved_python}")
 

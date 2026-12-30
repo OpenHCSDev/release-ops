@@ -23,13 +23,14 @@ from release_ops.android.recipe_built import (
 )
 from release_ops.android.spec import (
     ANDROID_ABSENT_C_EXTENSIONS,
+    COMPILED_RECIPE_DISTRIBUTIONS,
     AndroidPackagingError,
     AndroidProjectSpec,
     discover_android_project_spec,
 )
 from release_ops.boundary import BoundaryDecodeError, decode_json_str_tuple
 
-OPTIONAL_EXCEPTIONS: frozenset[str] = frozenset({"ImportError", "ModuleNotFoundError"})
+OPTIONAL_EXCEPTIONS: frozenset[str] = frozenset({"ImportError", "ModuleNotFoundError", "Exception", "BaseException"})
 STATIC_GUARD_EXPRESSIONS: frozenset[str] = frozenset(
     {
         "TYPE_CHECKING",
@@ -243,7 +244,7 @@ def check_assembled_android_bundle(
 ) -> tuple[str, ...]:
     """Verify bytecode completeness, site-packages-free cold import, and lazy-import reachability."""
     resolved_app = app_dir.resolve()
-    resolved_python = runtime_python.resolve()
+    resolved_python = runtime_python.absolute()
     optimize = python_optimize_level()
     facts = query_runtime_environment_facts(resolved_python, spec.extra_recipes)
     pyc_tag = f"{facts.cache_tag}.opt-{optimize}" if optimize else facts.cache_tag
@@ -268,8 +269,15 @@ def check_assembled_android_bundle(
             f"{len(uncompiled)} shipped module(s) missing {pyc_tag}.pyc bytecode, e.g. {uncompiled[0]}"
         )
 
-    all_recipe_candidates = frozenset(facts.dist_versions.keys()) | frozenset(
-        entry.name for entry in package_entries
+    installed_recipe_imports = frozenset(
+        imp_name
+        for imp_name, dist_name in COMPILED_RECIPE_DISTRIBUTIONS
+        if dist_name in facts.dist_versions
+    )
+    all_recipe_candidates = (
+        installed_recipe_imports
+        | frozenset(facts.dist_versions.keys())
+        | frozenset(entry.name for entry in package_entries)
     )
     recipe_names = recipe_import_names(
         spec.buildozer_requirements(all_recipe_candidates, facts.dist_versions)

@@ -91,7 +91,7 @@ def query_runtime_environment_facts(
         token for dist in query_dists for token in ("--query-dist", dist)
     )
     proc = subprocess.run(
-        (str(runtime_python.resolve()), str(probe_script_path()), "metadata", *dist_flags),
+        (str(runtime_python.absolute()), str(probe_script_path()), "metadata", *dist_flags),
         capture_output=True,
         text=True,
         check=False,
