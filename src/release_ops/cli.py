@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import os
 import subprocess
@@ -772,7 +773,7 @@ def _cmd_smoke_installed(args: argparse.Namespace) -> int:
     except InstalledSmokeError as exc:
         print(f"Installed smoke failed: {exc}", file=sys.stderr)
         return 1
-    print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
+    print(json.dumps(dataclasses.asdict(result), indent=2, sort_keys=True))
     return 0
 
 
@@ -787,13 +788,13 @@ def _cmd_validate_docs(args: argparse.Namespace) -> int:
         return 0
 
     repo_root = args.root.resolve()
-    target = args.doc_root.resolve() if args.doc_root is not None else None
-    if target is not None and not target.exists():
-        print(f"Documentation target does not exist: {target}", file=sys.stderr)
+    target_str = str(args.doc_root.resolve()) if args.doc_root else ""
+    if target_str and not Path(target_str).exists():
+        print(f"Documentation target does not exist: {target_str}", file=sys.stderr)
         return 2
     report = validate_repository_docs(
         repo_root,
-        target,
+        target_str,
         require_audit_override=args.require_audit,
         require_quadrants_override=args.require_quadrants,
     )
