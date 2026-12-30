@@ -14,12 +14,11 @@ from release_ops.audit.test_slop import SlopAuditPolicy, check_test_module_sourc
 from release_ops.cli import main as release_ops_main
 from release_ops.docs_audit import authority_digest_of, validate_repository_docs
 from release_ops.harness import InstalledSmokeConfig, InstalledSmokeError, run_installed_smoke
-from release_ops.sphinx_ext import render_dataclass_fields_rst, render_family_members_rst
+from release_ops.sphinx_ext import configure_sphinx, render_dataclass_fields_rst, render_family_members_rst
 from release_ops.website import (
     WebsiteBuildError,
     build_project_website,
     read_website_gallery_projection,
-    scaffold_standard_website,
 )
 
 
@@ -223,12 +222,16 @@ def test_sphinx_ext_renders_dataclass_and_family_tables() -> None:
 
 
 def test_website_scaffold_build_and_gallery_verification(tmp_path: Path) -> None:
-    _write_minimal_pyproject(tmp_path)
-    scaffold_standard_website(
+    _write_minimal_pyproject(
         tmp_path,
-        display_title="DemoPkg",
-        tagline="Deterministic array demo.",
+        "\n[tool.release-ops.website]\n"
+        'display_title = "DemoPkg"\n'
+        'tagline = "Deterministic array demo."\n',
     )
+    ns: dict[str, object] = {}
+    configure_sphinx(ns, tmp_path)
+    assert ns.get("project") == "demo-pkg"
+    assert not (tmp_path / "website").exists()
     out_dir = tmp_path / "_site"
     checked = build_project_website(tmp_path, out_dir)
     assert "styles.css" in checked

@@ -9,7 +9,7 @@ Single-owner typed release tooling, structural guardrails, installed-wheel integ
   - **Structural & AST Guardrails**: `check-no-typing-any`, `check-no-typing-any-ratchet`, `check-action-pins`, `check-first-party-deps`, `sync-first-party-deps`, `check-r1`, `check-test-slop`
   - **Installed-Wheel Integration & Smoke Harness**: `install-candidate`, `run-installed-tests`, `smoke-installed`
   - **Diataxis Documentation & Introspection**: `validate-docs` (`--require-audit`, `--require-quadrants`, `--authority-digest`), plus Sphinx extension `release_ops.sphinx_ext` (`openhcsdev-dataclass-fields`, `openhcsdev-family-members`)
-  - **Unified Project Websites & Galleries**: `validate-gallery`, `build-website`, `init-website`
+  - **Unified Project Websites & Galleries**: `validate-gallery`, `build-website` (zero-copy template projection)
 - **Composite Actions (`actions/*`)**:
   - `OpenHCSDev/release-ops/actions/verify-release-commit`
   - `OpenHCSDev/release-ops/actions/publish-pure-pypi`

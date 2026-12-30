@@ -1,4 +1,4 @@
-"""Unified static website builder, gallery checksum verifier, and scaffold for OpenHCSDev."""
+"""Zero-copy static website builder and gallery checksum verifier for OpenHCSDev."""
 
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ from release_ops.boundary import (
     load_release_ops_section,
 )
 from release_ops.templates import website as website_templates
-from release_ops.versioning import discover_project_identity
+from release_ops.versioning import ProjectIdentity, discover_project_identity
 
 ALLOWED_REMOTE_SCHEMES = frozenset({"data", "https", "mailto"})
 SCENARIO_ID_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
@@ -123,8 +123,19 @@ class SharedPageFragment:
     token: str
     relative_path: str
 
-    def render(self, source_dir: Path, page_name: str) -> str:
-        fragment = (source_dir / self.relative_path).read_text(encoding="utf-8")
+    def render(
+        self,
+        source_dir: Path,
+        page_name: str,
+        virtual_fallbacks: Mapping[str, str],
+    ) -> str:
+        disk_path = source_dir / self.relative_path
+        if disk_path.is_file():
+            fragment = disk_path.read_text(encoding="utf-8")
+        elif self.relative_path in virtual_fallbacks:
+            fragment = virtual_fallbacks[self.relative_path]
+        else:
+            raise WebsiteBuildError(f"Missing website partial: {disk_path}")
         own_link = f'href="{page_name}"'
         return fragment.replace(own_link, f'{own_link} aria-current="page"').rstrip("\n")
 
@@ -135,6 +146,10 @@ class WebsiteConfig:
 
     source_dir: str = "website"
     token_prefix: str = "PROJECT"
+    display_title: str = ""
+    tagline: str = ""
+    docs_url: str = ""
+    github_repo: str = ""
     html_files: tuple[str, ...] = DEFAULT_HTML_FILES
     css_files: tuple[str, ...] = DEFAULT_CSS_FILES
     asset_sources: dict[str, str] = field(default_factory=dict)
@@ -192,7 +207,7 @@ class WebsiteConfig:
             discovered_html = (
                 tuple(sorted(p.name for p in source_dir.glob("*.html")))
                 if source_dir.is_dir()
-                else DEFAULT_HTML_FILES
+                else ()
             )
             return cls(html_files=discovered_html or DEFAULT_HTML_FILES)
 
@@ -208,6 +223,10 @@ class WebsiteConfig:
                 cfg.optional_str("token_prefix", default="PROJECT").strip().upper()
                 or "PROJECT"
             ),
+            display_title=cfg.optional_str("display_title").strip(),
+            tagline=cfg.optional_str("tagline").strip(),
+            docs_url=cfg.optional_str("docs_url").strip(),
+            github_repo=cfg.optional_str("github_repo").strip(),
             html_files=configured_html or DEFAULT_HTML_FILES,
             css_files=configured_css or DEFAULT_CSS_FILES,
             asset_sources=cfg.optional_str_dict("asset_sources"),
@@ -218,6 +237,84 @@ class WebsiteConfig:
             ).strip(),
             gallery_record_path=cfg.optional_str("gallery_record_path").strip(),
         )
+
+
+def _read_website_template(filename: str) -> str:
+    resource = importlib.resources.files(website_templates).joinpath(filename)
+    return resource.read_text(encoding="utf-8")
+
+
+def _render_website_template(filename: str, replacements: Mapping[str, str]) -> str:
+    rendered = _read_website_template(filename)
+    for key, value in replacements.items():
+        rendered = rendered.replace(key, value)
+    return rendered
+
+
+def _virtual_template_bundle(
+    repo_root: Path,
+    identity: ProjectIdentity,
+    config: WebsiteConfig,
+) -> dict[str, str]:
+    """Synthesize zero-copy standard CSS, partials, and HTML pages from packaged templates."""
+    pyproject_map = BoundaryMap.from_toml(repo_root / "pyproject.toml")
+    project_map = pyproject_map.submap_or_empty("project")
+    urls_map = project_map.submap_or_empty("urls")
+    description = (
+        config.tagline
+        or project_map.optional_str("description").strip()
+        or f"{identity.package_name} in the OpenHCSDev software stack."
+    )
+    title = config.display_title or identity.package_name
+    gh_url = (
+        f"https://github.com/{config.github_repo}"
+        if config.github_repo
+        else (
+            urls_map.optional_str("Repository").strip()
+            or urls_map.optional_str("Homepage").strip()
+            or f"https://github.com/OpenHCSDev/{identity.package_name}"
+        )
+    )
+    pypi_url = f"https://pypi.org/project/{identity.package_name}/"
+    effective_docs_url = (
+        config.docs_url
+        or urls_map.optional_str("Documentation").strip()
+        or f"https://{identity.package_name.lower().replace('_', '-')}.readthedocs.io/en/latest/"
+    )
+    base_tokens = {
+        "__TITLE__": html.escape(title),
+        "__DESCRIPTION__": html.escape(description),
+        "__PKG_NAME__": html.escape(identity.package_name),
+        "__IMPORT_NAME__": html.escape(identity.import_package_name),
+        "__GH_URL__": html.escape(gh_url, quote=True),
+        "__PYPI_URL__": html.escape(pypi_url, quote=True),
+        "__DOCS_URL__": html.escape(effective_docs_url, quote=True),
+        "{{ PROJECT_VERSION }}": config.version_token,
+        "{{ PROJECT_CONTACT_EMAIL }}": config.contact_email_token,
+        "{{ PROJECT_MASTHEAD }}": config.masthead_token,
+        "{{ PROJECT_COLOPHON }}": config.colophon_token,
+    }
+    bundle: dict[str, str] = {
+        "globals.css": _read_website_template("globals.css"),
+        "styles.css": _read_website_template("styles.css"),
+        "partials/masthead.html": _render_website_template("masthead.html.tmpl", base_tokens),
+        "partials/colophon.html": _render_website_template("colophon.html.tmpl", base_tokens),
+    }
+    page_specs = (
+        ("index.html", f"{title} | OpenHCSDev", "index_body.html.tmpl"),
+        ("support.html", f"Support | {title}", "support_body.html.tmpl"),
+        ("privacy.html", f"Privacy | {title}", "privacy_body.html.tmpl"),
+        ("terms.html", f"Terms | {title}", "terms_body.html.tmpl"),
+    )
+    for out_name, page_title, body_tmpl in page_specs:
+        body_html = _render_website_template(body_tmpl, base_tokens).rstrip("\n")
+        shell_tokens = {
+            **base_tokens,
+            "__PAGE_TITLE__": html.escape(page_title),
+            "__BODY_HTML__": body_html,
+        }
+        bundle.update({out_name: _render_website_template("page_shell.html.tmpl", shell_tokens)})
+    return bundle
 
 
 def _require_unique(values: Iterable[str], label: str) -> None:
@@ -246,10 +343,10 @@ def _decode_derivative(item: BoundaryMap, *, scenario_id: str) -> ProjectedGalle
     if not SHA256_RE.fullmatch(sha256):
         raise WebsiteBuildError(f"Gallery derivative {path!r} has invalid sha256.")
     return ProjectedGalleryDerivative(
-        role=role,
-        media_type=media_type,
         path=path,
         sha256=sha256,
+        role=role,
+        media_type=media_type,
     )
 
 
@@ -449,6 +546,8 @@ def _is_relative_asset_reference(ref: str) -> bool:
 
 
 def _referenced_local_files(source_dir: Path, config: WebsiteConfig) -> tuple[str, ...]:
+    if not source_dir.is_dir():
+        return ()
     resolved_source = source_dir.resolve()
     referenced: set[str] = set()
     scan_files = (
@@ -563,20 +662,18 @@ def validate_staged_website(site_dir: Path, config: WebsiteConfig) -> tuple[str,
 
 
 def build_project_website(repo_root: Path, output_dir: Path) -> tuple[str, ...]:
-    """Build, project, and validate a project's static website into ``output_dir``."""
+    """Build, project, and validate a project's static website with zero-copy template fallback."""
     resolved_root = repo_root.resolve()
     config = WebsiteConfig.resolve(resolved_root)
     source_dir = resolved_root / config.source_dir
-    if not source_dir.is_dir():
-        raise WebsiteBuildError(f"Website source directory does not exist: {source_dir}")
-
     identity = discover_project_identity(resolved_root)
     version_str = str(identity.version)
     contact_email = read_package_contact_email(resolved_root)
+    virtual_bundle = _virtual_template_bundle(resolved_root, identity, config)
 
     projections: tuple[WebsiteGalleryProjection, ...] = ()
     gallery_files: tuple[str, ...] = ()
-    if config.gallery_record_path:
+    if config.gallery_record_path != "":
         rec_path = source_dir / config.gallery_record_path
         loaded_projection = read_website_gallery_projection(rec_path)
         projections = (loaded_projection,)
@@ -591,7 +688,7 @@ def build_project_website(repo_root: Path, output_dir: Path) -> tuple[str, ...]:
         )
 
     mcp_clients: tuple[WebsiteMcpClient, ...] = ()
-    if config.mcp_client_registration_source:
+    if config.mcp_client_registration_source != "":
         mcp_clients = read_mcp_client_targets(
             resolved_root / config.mcp_client_registration_source
         )
@@ -617,10 +714,13 @@ def build_project_website(repo_root: Path, output_dir: Path) -> tuple[str, ...]:
     for rel_name in copy_manifest:
         src = source_dir / rel_name
         dst = safe_out / rel_name
-        if not src.is_file():
-            raise WebsiteBuildError(f"Missing website source file: {src}")
         dst.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(src, dst)
+        if src.is_file():
+            shutil.copy2(src, dst)
+        elif rel_name in virtual_bundle:
+            dst.write_text(virtual_bundle[rel_name], encoding="utf-8")
+        else:
+            raise WebsiteBuildError(f"Missing website source file: {src}")
 
     for out_rel, auth_rel in config.asset_sources.items():
         src = resolved_root / auth_rel
@@ -635,11 +735,14 @@ def build_project_website(repo_root: Path, output_dir: Path) -> tuple[str, ...]:
         page_path = safe_out / rel_name
         doc = page_path.read_text(encoding="utf-8")
         for frag in config.shared_fragments:
-            if (source_dir / frag.relative_path).is_file() or frag.token in doc:
+            has_partial = (source_dir / frag.relative_path).is_file() or (
+                frag.relative_path in virtual_bundle and frag.token in doc
+            )
+            if has_partial or frag.token in doc:
                 doc = _replace_exact_once(
                     doc,
                     frag.token,
-                    frag.render(source_dir, page_path.name),
+                    frag.render(source_dir, page_path.name, virtual_bundle),
                     context=f"Public page {page_path.name}",
                 )
         if ECOSYSTEM_BAR_TOKEN in doc:
@@ -674,7 +777,7 @@ def build_project_website(repo_root: Path, output_dir: Path) -> tuple[str, ...]:
             proj.provenance_html,
             context="Landing page",
         )
-    if config.mark_source:
+    if config.mark_source != "":
         raw_mark = (resolved_root / config.mark_source).read_text(encoding="utf-8").strip()
         decorated_mark, count = re.subn(
             r'<svg ([^>]*?) role="img" aria-label="[^"]*">',
@@ -709,104 +812,3 @@ def build_project_website(repo_root: Path, output_dir: Path) -> tuple[str, ...]:
     index_out.write_text(index_doc, encoding="utf-8")
     (safe_out / ".nojekyll").write_text("", encoding="utf-8")
     return validate_staged_website(safe_out, config)
-
-
-def _read_website_template(filename: str) -> str:
-    resource = importlib.resources.files(website_templates).joinpath(filename)
-    return resource.read_text(encoding="utf-8")
-
-
-def _render_website_template(filename: str, replacements: Mapping[str, str]) -> str:
-    rendered = _read_website_template(filename)
-    for key, value in replacements.items():
-        rendered = rendered.replace(key, value)
-    return rendered
-
-
-def scaffold_standard_website(
-    repo_root: Path,
-    *,
-    display_title: str = "",
-    tagline: str = "",
-    docs_url: str = "",
-    github_repo: str = "",
-    overwrite: bool = False,
-) -> Path:
-    """Create a cohesive OpenHCSDev dark-theme static website under ``website/``."""
-    resolved_root = repo_root.resolve()
-    identity = discover_project_identity(resolved_root)
-    pyproject_map = BoundaryMap.from_toml(resolved_root / "pyproject.toml")
-    project_map = pyproject_map.require_map("project")
-    description = (
-        tagline.strip()
-        or project_map.optional_str("description").strip()
-        or f"{identity.package_name} in the OpenHCSDev software stack."
-    )
-    title = display_title.strip() or identity.package_name
-    gh_slug = github_repo.strip() or f"OpenHCSDev/{identity.package_name}"
-    gh_url = f"https://github.com/{gh_slug}"
-    pypi_url = f"https://pypi.org/project/{identity.package_name}/"
-    effective_docs_url = (
-        docs_url.strip()
-        or f"https://{identity.package_name.lower().replace('_', '-')}.readthedocs.io/en/latest/"
-    )
-
-    site_dir = resolved_root / "website"
-    if site_dir.exists() and not overwrite:
-        raise WebsiteBuildError(
-            f"{site_dir} already exists; pass --overwrite to regenerate standard files."
-        )
-    (site_dir / "partials").mkdir(parents=True, exist_ok=True)
-    (site_dir / "globals.css").write_text(
-        _read_website_template("globals.css"),
-        encoding="utf-8",
-    )
-    (site_dir / "styles.css").write_text(
-        _read_website_template("styles.css"),
-        encoding="utf-8",
-    )
-
-    base_tokens = {
-        "__TITLE__": html.escape(title),
-        "__DESCRIPTION__": html.escape(description),
-        "__PKG_NAME__": html.escape(identity.package_name),
-        "__IMPORT_NAME__": html.escape(identity.import_package_name),
-        "__GH_URL__": html.escape(gh_url, quote=True),
-        "__PYPI_URL__": html.escape(pypi_url, quote=True),
-        "__DOCS_URL__": html.escape(effective_docs_url, quote=True),
-    }
-    (site_dir / "partials" / "masthead.html").write_text(
-        _render_website_template("masthead.html.tmpl", base_tokens),
-        encoding="utf-8",
-    )
-    (site_dir / "partials" / "colophon.html").write_text(
-        _render_website_template("colophon.html.tmpl", base_tokens),
-        encoding="utf-8",
-    )
-
-    page_specs = (
-        ("index.html", f"{title} | OpenHCSDev", "index_body.html.tmpl"),
-        ("support.html", f"Support | {title}", "support_body.html.tmpl"),
-        ("privacy.html", f"Privacy | {title}", "privacy_body.html.tmpl"),
-        ("terms.html", f"Terms | {title}", "terms_body.html.tmpl"),
-    )
-    for out_name, page_title, body_tmpl in page_specs:
-        body_html = _render_website_template(body_tmpl, base_tokens).rstrip("\n")
-        shell_tokens = {
-            **base_tokens,
-            "__PAGE_TITLE__": html.escape(page_title),
-            "__BODY_HTML__": body_html,
-        }
-        (site_dir / out_name).write_text(
-            _render_website_template("page_shell.html.tmpl", shell_tokens),
-            encoding="utf-8",
-        )
-
-    (site_dir / "site.toml").write_text(
-        f'token_prefix = "PROJECT"\n'
-        f'html_files = ["index.html", "privacy.html", "support.html", "terms.html"]\n'
-        f'css_files = ["globals.css", "styles.css"]\n'
-        f'required_copy = ["{identity.package_name}", "MIT"]\n',
-        encoding="utf-8",
-    )
-    return site_dir

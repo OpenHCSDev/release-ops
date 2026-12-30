@@ -1,4 +1,4 @@
-"""Reusable Sphinx directives for live code-derived Diataxis reference tables."""
+"""Reusable Sphinx configuration and live code-derived Diataxis reference directives."""
 
 from __future__ import annotations
 
@@ -6,6 +6,59 @@ import dataclasses
 import importlib
 import inspect
 import operator
+from collections.abc import MutableMapping, Sequence
+from pathlib import Path
+
+from release_ops.boundary import BoundaryMap
+from release_ops.versioning import discover_project_identity
+
+DEFAULT_SPHINX_EXTENSIONS = (
+    "sphinx.ext.autodoc",
+    "sphinx.ext.napoleon",
+    "sphinx.ext.viewcode",
+    "sphinx_rtd_theme",
+    "release_ops.sphinx_ext",
+)
+
+
+def _read_primary_author(repo_root: Path) -> str:
+    pyproject_path = repo_root / "pyproject.toml"
+    if pyproject_path.is_file():
+        root_map = BoundaryMap.from_toml(pyproject_path)
+        if root_map.has("project"):
+            for author in root_map.submap_or_empty("project").optional_map_tuple("authors"):
+                name = author.optional_str("name").strip()
+                if name:
+                    return name
+    return "OpenHCSDev contributors"
+
+
+def configure_sphinx(
+    namespace: MutableMapping[str, object],
+    repo_root: Path,
+    *,
+    project_title: str = "",
+    extra_extensions: Sequence[str] = (),
+) -> None:
+    """Populate standard OpenHCSDev Sphinx conf.py settings directly from pyproject.toml."""
+    resolved_root = repo_root.resolve()
+    identity = discover_project_identity(resolved_root)
+    author_name = _read_primary_author(resolved_root)
+    release_str = str(identity.version)
+    short_version = ".".join(release_str.split(".")[:2])
+    extensions = list(dict.fromkeys((*DEFAULT_SPHINX_EXTENSIONS, *extra_extensions)))
+    namespace.update(
+        {
+            "project": project_title.strip() or identity.package_name,
+            "author": author_name,
+            "copyright": f"2026, {author_name}",
+            "release": release_str,
+            "version": short_version,
+            "extensions": extensions,
+            "exclude_patterns": ["_build", "Thumbs.db", ".DS_Store"],
+            "html_theme": "sphinx_rtd_theme",
+        }
+    )
 
 
 def _resolve_target(spec: str) -> object:

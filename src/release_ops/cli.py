@@ -86,7 +86,6 @@ from release_ops.website import (
     WebsiteBuildError,
     build_project_website,
     read_website_gallery_projection,
-    scaffold_standard_website,
 )
 from release_ops.wheelhouse import (
     CandidateDependencySource,
@@ -713,22 +712,6 @@ def _cmd_build_website(args: argparse.Namespace) -> int:
     return 0
 
 
-def _cmd_init_website(args: argparse.Namespace) -> int:
-    try:
-        site_dir = scaffold_standard_website(
-            args.root.resolve(),
-            display_title=args.title,
-            tagline=args.tagline,
-            docs_url=args.docs_url,
-            github_repo=args.github_repo,
-            overwrite=args.overwrite,
-        )
-    except (WebsiteBuildError, VersionAuthorityError, BoundaryDecodeError) as exc:
-        print(f"Website scaffold failed: {exc}", file=sys.stderr)
-        return 1
-    print(f"Scaffolded standard OpenHCSDev website at {site_dir}")
-    return 0
-
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="release-ops", description=__doc__)
@@ -984,17 +967,6 @@ def build_parser() -> argparse.ArgumentParser:
     p_site.add_argument("--output", type=Path, default=Path("_site"))
     p_site.set_defaults(handler=_cmd_build_website)
 
-    p_init_site = sub.add_parser(
-        "init-website",
-        help="Scaffold a standard OpenHCSDev dark-theme static website under website/.",
-    )
-    p_init_site.add_argument("--root", type=Path, default=Path("."))
-    p_init_site.add_argument("--title", default="")
-    p_init_site.add_argument("--tagline", default="")
-    p_init_site.add_argument("--docs-url", default="")
-    p_init_site.add_argument("--github-repo", default="")
-    p_init_site.add_argument("--overwrite", action="store_true")
-    p_init_site.set_defaults(handler=_cmd_init_website)
 
     return parser
 

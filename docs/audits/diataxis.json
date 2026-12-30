@@ -1,7 +1,7 @@
 [
   {
     "path": "README.md",
-    "source_sha256": "b0e6e19c3536070604404c24ea4b472ee98db535eefdfa42d1297305e9aa2c19",
+    "source_sha256": "2d202fc96edb92c75a33c9fa2338f49afe5ff0ce9f5bc032f13db210d6b47432",
     "audience": [
       "OpenHCSDev maintainers",
       "package integrators"
@@ -11,7 +11,7 @@
     "authority": [
       {
         "path": "src/release_ops/cli.py",
-        "sha256": "6f24f2b1ca99b3633ce360ccbbb33f423e62de746ef709dcae9b639acdf49a95",
+        "sha256": "269a16a4b57c5211f0cbfa3a702419e1884a7c6f8835c1b47a5bffb609e57098",
         "symbols": [
           "build_parser"
         ],
@@ -88,7 +88,7 @@
   },
   {
     "path": "docs/source/how_to/wire_workflows.rst",
-    "source_sha256": "0b4bbe704d3f23cd1dff8e306771face4fa1d1e2d39e61032e442ccaa68009fd",
+    "source_sha256": "f98b7b69c1b727d315f3ab2748761f695e4c76f28c1d4f70443ad7718f044b5d",
     "audience": [
       "repository maintainers"
     ],

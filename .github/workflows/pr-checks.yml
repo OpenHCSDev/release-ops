@@ -6,7 +6,7 @@ on:
       release_ops_ref:
         description: "Immutable 40-char commit SHA of OpenHCSDev/release-ops"
         required: false
-        default: "main"
+        default: ""
         type: string
       python_version:
         description: "Python version for installed candidate checks"
@@ -87,15 +87,17 @@ jobs:
       - name: Build and install candidate wheels
         env:
           RELEASE_OPS_REF: ${{ inputs.release_ops_ref }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
           DEPENDENCY_SOURCE: ${{ inputs.dependency_source }}
           INSTALL_EXTRAS: ${{ inputs.install_extras }}
           PYTHON_PATH: ${{ steps.setup-python.outputs.python-path }}
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_REPOSITORY" == "OpenHCSDev/release-ops" && "$RELEASE_OPS_REF" == "main" ]]; then
+          effective_ref="${RELEASE_OPS_REF:-$WORKFLOW_SHA}"
+          if [[ "$GITHUB_REPOSITORY" == "OpenHCSDev/release-ops" && ( -z "$effective_ref" || "$effective_ref" == "$GITHUB_SHA" || "$RELEASE_OPS_REF" == "main" ) ]]; then
             ro_spec="."
           else
-            ro_spec="git+https://github.com/OpenHCSDev/release-ops@${RELEASE_OPS_REF}"
+            ro_spec="git+https://github.com/OpenHCSDev/release-ops@${effective_ref}"
           fi
           uv pip install --python "$PYTHON_PATH" build pytest "$ro_spec"
           extra_args=()
@@ -167,15 +169,17 @@ jobs:
       - name: Build and install candidate wheels
         env:
           RELEASE_OPS_REF: ${{ inputs.release_ops_ref }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
           DEPENDENCY_SOURCE: ${{ inputs.dependency_source }}
           INSTALL_EXTRAS: ${{ inputs.install_extras }}
           PYTHON_PATH: ${{ steps.setup-python.outputs.python-path }}
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_REPOSITORY" == "OpenHCSDev/release-ops" && "$RELEASE_OPS_REF" == "main" ]]; then
+          effective_ref="${RELEASE_OPS_REF:-$WORKFLOW_SHA}"
+          if [[ "$GITHUB_REPOSITORY" == "OpenHCSDev/release-ops" && ( -z "$effective_ref" || "$effective_ref" == "$GITHUB_SHA" || "$RELEASE_OPS_REF" == "main" ) ]]; then
             ro_spec="."
           else
-            ro_spec="git+https://github.com/OpenHCSDev/release-ops@${RELEASE_OPS_REF}"
+            ro_spec="git+https://github.com/OpenHCSDev/release-ops@${effective_ref}"
           fi
           uv pip install --python "$PYTHON_PATH" build pytest "$ro_spec"
           extra_args=()

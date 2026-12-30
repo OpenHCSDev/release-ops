@@ -6,7 +6,7 @@ on:
       release_ops_ref:
         description: "Immutable 40-char commit SHA of OpenHCSDev/release-ops (or 'main' for internal self-test)"
         required: false
-        default: "main"
+        default: ""
         type: string
       ratchet_roots:
         description: "Whitespace-separated Python roots scanned by agent-comms-ratchet and NRA R1"
@@ -60,11 +60,13 @@ jobs:
       - name: Install release-ops and uv
         env:
           RELEASE_OPS_REF: ${{ inputs.release_ops_ref }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
         run: |
-          if [[ "$GITHUB_REPOSITORY" == "OpenHCSDev/release-ops" && "$RELEASE_OPS_REF" == "main" ]]; then
+          effective_ref="${RELEASE_OPS_REF:-$WORKFLOW_SHA}"
+          if [[ "$GITHUB_REPOSITORY" == "OpenHCSDev/release-ops" && ( -z "$effective_ref" || "$effective_ref" == "$GITHUB_SHA" || "$RELEASE_OPS_REF" == "main" ) ]]; then
             spec="."
           else
-            spec="git+https://github.com/OpenHCSDev/release-ops@${RELEASE_OPS_REF}"
+            spec="git+https://github.com/OpenHCSDev/release-ops@${effective_ref}"
           fi
           python -m pip install --quiet uv "$spec"
 
@@ -140,16 +142,18 @@ jobs:
       - name: Run repository guardrail tests and NRA R1 changed-file comparison
         env:
           RELEASE_OPS_REF: ${{ inputs.release_ops_ref }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
           RATCHET_ROOTS: ${{ inputs.ratchet_roots }}
           R1_BUDGET_SECONDS: ${{ inputs.r1_budget_seconds }}
         run: |
           set -euo pipefail
-          if [[ "$GITHUB_REPOSITORY" == "OpenHCSDev/release-ops" && "$RELEASE_OPS_REF" == "main" ]]; then
+          effective_ref="${RELEASE_OPS_REF:-$WORKFLOW_SHA}"
+          if [[ "$GITHUB_REPOSITORY" == "OpenHCSDev/release-ops" && ( -z "$effective_ref" || "$effective_ref" == "$GITHUB_SHA" || "$RELEASE_OPS_REF" == "main" ) ]]; then
             spec="."
           else
-            spec="git+https://github.com/OpenHCSDev/release-ops@${RELEASE_OPS_REF}"
+            spec="git+https://github.com/OpenHCSDev/release-ops@${effective_ref}"
           fi
           nra_spec="git+https://github.com/OpenHCSDev/NominalRefactorAdvisor@cb6942a75cf7857162a244611b76bfc284af59b3"
           if [[ -d ".github/tests" ]]; then

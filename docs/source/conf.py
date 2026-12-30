@@ -1,18 +1,9 @@
+"""Sphinx configuration projected from pyproject.toml via release_ops.sphinx_ext."""
+
 from __future__ import annotations
 
-from release_ops import __version__ as release
+from pathlib import Path
 
-project = "release-ops"
-copyright = "2026, Tristan Simas"
-author = "Tristan Simas"
-version = ".".join(release.split(".")[:2])
+from release_ops.sphinx_ext import configure_sphinx
 
-extensions = [
-    "sphinx.ext.autodoc",
-    "sphinx.ext.napoleon",
-    "sphinx_rtd_theme",
-    "release_ops.sphinx_ext",
-]
-
-exclude_patterns = ["_build", "Thumbs.db", ".DS_Store"]
-html_theme = "sphinx_rtd_theme"
+configure_sphinx(globals(), Path(__file__).resolve().parents[2])

@@ -17,34 +17,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  guardrails:
-    uses: ./.github/workflows/guardrails.yml
+  quality:
+    uses: ./.github/workflows/quality-pipeline.yml
     with:
       ratchet_roots: "src tests"
-      enforce_test_slop: true
-
-  pr-checks:
-    uses: ./.github/workflows/pr-checks.yml
-    with:
-      install_extras: "dev"
-      invariants_pytest_args: "tests/ -q"
-
-  docs:
-    uses: ./.github/workflows/docs-sphinx.yml
-    with:
-      install_extras: "docs"
-      validate_docs: true
-      require_diataxis_quadrants: true
-
-  website:
-    uses: ./.github/workflows/website-pages.yml
-    with:
-      deploy_pages: true
-
-  matrix:
-    uses: ./.github/workflows/pytest-matrix.yml
-    with:
-      linux_python_versions: '["3.11", "3.12", "3.13", "3.14"]'
-      cross_os_python_version: "3.12"
-      install_extras: "dev"
-      pytest_args: "tests/ -q"
