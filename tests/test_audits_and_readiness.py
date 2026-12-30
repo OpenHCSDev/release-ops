@@ -91,6 +91,27 @@ def test_action_pinning_enforces_immutable_shas_and_matching_release_ops_ref(
         encoding="utf-8",
     )
     assert check_repository_workflows(tmp_path) == ()
+
+    # First-party OpenHCSDev/* @main workflows are admitted without manual SHA pinning
+    (wf_dir / "ci.yml").write_text(
+        "name: CI\non: push\njobs:\n  r:\n    uses: OpenHCSDev/release-ops/.github/workflows/ratchet.yml@main\n",
+        encoding="utf-8",
+    )
+    assert check_repository_workflows(tmp_path) == ()
+
+    # Mismatched explicit release_ops_ref on @main is flagged
+    (wf_dir / "ci.yml").write_text(
+        f"name: CI\non: push\njobs:\n  r:\n    uses: OpenHCSDev/release-ops/.github/workflows/ratchet.yml@main\n    with:\n      release_ops_ref: {sha_a}\n",
+        encoding="utf-8",
+    )
+    main_mismatch = check_repository_workflows(tmp_path)
+    assert len(main_mismatch) == 1
+    assert "must be 'main'" in main_mismatch[0]
+
+    (wf_dir / "ci.yml").write_text(
+        f"name: CI\non: push\njobs:\n  g:\n    uses: OpenHCSDev/release-ops/.github/workflows/guardrails.yml@{sha_a}\n    with:\n      release_ops_ref: {sha_a}\n",
+        encoding="utf-8",
+    )
     gh_action_dir = tmp_path / ".github" / "actions" / "helper"
     gh_action_dir.mkdir(parents=True)
     (gh_action_dir / "action.yml").write_text(
