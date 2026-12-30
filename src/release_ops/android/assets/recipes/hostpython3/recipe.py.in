@@ -1,0 +1,16 @@
+from __future__ import annotations
+
+from os.path import dirname, join
+
+import pythonforandroid.recipes.hostpython3 as core
+from pythonforandroid.recipes.hostpython3 import HostPython3Recipe
+
+
+class RuntimeHostPython3Recipe(HostPython3Recipe):
+    version = "${python_version}"
+
+    def apply_patch(self, filename, arch, build_dir=None):
+        super().apply_patch(join(dirname(core.__file__), filename), arch, build_dir)
+
+
+recipe = RuntimeHostPython3Recipe()

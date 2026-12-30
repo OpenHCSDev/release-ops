@@ -1,0 +1,283 @@
+"""Single-authority pyproject.toml Android Qt6 APK specification for OpenHCSDev applications."""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+from release_ops.boundary import BoundaryDecodeError, BoundaryMap
+from release_ops.versioning import ProjectIdentity, discover_project_identity
+
+PACKAGE_SLUG_RE = re.compile(r"^[a-z][a-z0-9_]*$")
+PACKAGE_DOMAIN_RE = re.compile(r"^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$")
+DEFAULT_QT_MODULES: tuple[str, ...] = ("Widgets", "Gui", "Core")
+DEFAULT_ENTER_CALLABLE = "pyqt_reactive.android:enter_apk_environment"
+DEFAULT_FORBIDDEN_UI_PREFIXES: tuple[str, ...] = (
+    "textual.app",
+    "textual.widgets",
+    "textual.screen",
+    "textual.containers",
+)
+DEFAULT_SHARED_KNOWN_LAZY: tuple[tuple[str, str], ...] = (
+    (
+        "objectstate.object_state_registry -> dill",
+        "dill. Qt: optional ObjectState history serialization",
+    ),
+    (
+        "psygnal._async -> anyio",
+        "anyio. Qt: optional AnyioBackend; Qt uses qasync/asyncio",
+    ),
+    (
+        "psygnal._async -> trio",
+        "trio. Qt: optional TrioBackend; Qt uses qasync/asyncio",
+    ),
+)
+ANDROID_ABSENT_C_EXTENSIONS: tuple[str, ...] = (
+    "_bz2",
+    "_curses",
+    "_curses_panel",
+    "_dbm",
+    "_lzma",
+    "_multiprocessing",
+    "_posixshmem",
+    "_tkinter",
+    "_uuid",
+    "_zstd",
+    "readline",
+)
+COMPILED_RECIPE_DISTRIBUTIONS: tuple[tuple[str, str], ...] = (
+    ("pydantic_core", "pydantic-core"),
+    ("tree_sitter", "tree-sitter"),
+    ("tree_sitter_python", "tree-sitter-python"),
+)
+
+
+class AndroidPackagingError(RuntimeError):
+    """Raised when Android project metadata, closure assembly, or bundle verification fails."""
+
+
+def _split_callable_spec(raw: str, *, context: str) -> tuple[str, str]:
+    module_part, sep, attr_part = raw.strip().partition(":")
+    has_both = bool(module_part) and bool(attr_part)
+    if not (sep and has_both):
+        raise AndroidPackagingError(
+            f"{context}: expected 'module.path:callable_name', got {raw!r}."
+        )
+    return module_part, attr_part
+
+
+@dataclass(frozen=True, slots=True)
+class CallableTarget:
+    """Nominal ``module:attribute`` callable target."""
+
+    module: str
+    attribute: str
+
+    @classmethod
+    def parse(cls, raw: str, *, context: str) -> CallableTarget:
+        module_part, attr_part = _split_callable_spec(raw, context=context)
+        if not all(part.isidentifier() for part in module_part.split(".")):
+            raise AndroidPackagingError(
+                f"{context}: invalid Python module path {module_part!r} in {raw!r}."
+            )
+        if not attr_part.isidentifier():
+            raise AndroidPackagingError(
+                f"{context}: invalid callable identifier {attr_part!r} in {raw!r}."
+            )
+        return cls(module=module_part, attribute=attr_part)
+
+    def render(self) -> str:
+        return f"{self.module}:{self.attribute}"
+
+
+@dataclass(frozen=True, slots=True)
+class AndroidProjectSpec:
+    """Resolved Android packaging specification derived directly from ``pyproject.toml``."""
+
+    identity: ProjectIdentity
+    title: str
+    package_slug: str
+    package_domain: str
+    entrypoint: CallableTarget
+    enter_environment: CallableTarget
+    load_targets: tuple[CallableTarget, ...]
+    qt_modules: tuple[str, ...]
+    extra_recipes: tuple[str, ...]
+    acquire_families: tuple[CallableTarget, ...]
+    forbidden_ui_prefixes: tuple[str, ...]
+    known_lazy_imports: tuple[tuple[str, str], ...]
+    strict_known_lazy: bool
+    notification_title: str
+
+    @property
+    def java_package(self) -> str:
+        return f"{self.package_domain}.{self.package_slug}"
+
+    @property
+    def title_slug(self) -> str:
+        cleaned = "".join(ch for ch in self.title if ch.isalnum())
+        return cleaned if cleaned else self.package_slug
+
+    @property
+    def activity_fqcn(self) -> str:
+        return f"{self.java_package}.FormGenQtActivity"
+
+    @property
+    def apk_glob(self) -> str:
+        return f"{self.package_slug}-*.apk"
+
+    @property
+    def debug_apk_glob(self) -> str:
+        return f"{self.package_slug}-*-debug.apk"
+
+    def buildozer_requirements(
+        self,
+        closure_import_names: frozenset[str],
+        installed_dist_versions: dict[str, str],
+    ) -> str:
+        reqs: list[str] = ["python3", "shiboken6", "PySide6"]
+        seen_dists: set[str] = set()
+        for import_name, dist_name in COMPILED_RECIPE_DISTRIBUTIONS:
+            if import_name in closure_import_names and dist_name in installed_dist_versions:
+                reqs.append(f"{dist_name}=={installed_dist_versions.get(dist_name, '')}")
+                seen_dists.add(dist_name)
+        for extra in self.extra_recipes:
+            raw_dist = re.split(r"[=<>!~]", extra, maxsplit=1)[0].strip()
+            if raw_dist in seen_dists:
+                continue
+            if "==" not in extra and raw_dist in installed_dist_versions:
+                reqs.append(f"{raw_dist}=={installed_dist_versions.get(raw_dist, '')}")
+            else:
+                reqs.append(extra)
+        return ",".join(reqs)
+
+    def source_search_paths(self) -> tuple[Path, ...]:
+        repo_root = self.identity.repository_root
+        src_dir = repo_root / "src"
+        paths: list[Path] = [src_dir if src_dir.is_dir() else repo_root]
+        external_dir = repo_root / "external"
+        if external_dir.is_dir():
+            for child in sorted(external_dir.iterdir()):
+                if child.is_dir():
+                    child_src = child / "src"
+                    paths.append(child_src if child_src.is_dir() else child)
+        return tuple(paths)
+
+
+def _derive_default_slug(canonical_name: str) -> str:
+    slug = re.sub(r"[^a-z0-9]", "", canonical_name.lower())
+    if not slug or not slug[0].isalpha():
+        return f"app{slug}"
+    return slug
+
+
+def _discover_script_entrypoint(project_map: BoundaryMap, pyproject_path: Path) -> CallableTarget:
+    for table_key in ("gui-scripts", "scripts"):
+        scripts_map = project_map.submap_or_empty(table_key)
+        for script_name in scripts_map.keys():
+            raw_target = scripts_map.require_str(script_name, non_empty=True)
+            return CallableTarget.parse(
+                raw_target,
+                context=f"{pyproject_path}:project.{table_key}.{script_name}",
+            )
+    raise AndroidPackagingError(
+        f"{pyproject_path} declares neither [tool.release-ops.android].entrypoint "
+        f"nor [project.gui-scripts] / [project.scripts]."
+    )
+
+
+def discover_android_project_spec(repo_root: Path) -> AndroidProjectSpec:
+    """Resolve ``AndroidProjectSpec`` strictly from ``pyproject.toml`` with zero sidecar files."""
+    identity = discover_project_identity(repo_root)
+    pyproject_path = identity.repository_root / "pyproject.toml"
+    try:
+        doc = BoundaryMap.from_toml(pyproject_path)
+        project_map = doc.require_map("project")
+    except BoundaryDecodeError as exc:
+        raise AndroidPackagingError(str(exc)) from exc
+
+    android_map = doc.submap_or_empty("tool").submap_or_empty("release-ops").submap_or_empty("android")
+    title = android_map.optional_str("title", default=identity.package_name).strip() or identity.package_name
+
+    default_slug = _derive_default_slug(str(identity.canonical_name))
+    package_slug = android_map.optional_str("package_name", default=default_slug).strip() or default_slug
+    if not PACKAGE_SLUG_RE.fullmatch(package_slug):
+        raise AndroidPackagingError(
+            f"{pyproject_path}: invalid Android package_name {package_slug!r}; "
+            f"must match {PACKAGE_SLUG_RE.pattern}."
+        )
+
+    package_domain = android_map.optional_str("package_domain", default="org.openhcsdev").strip() or "org.openhcsdev"
+    if not PACKAGE_DOMAIN_RE.fullmatch(package_domain):
+        raise AndroidPackagingError(
+            f"{pyproject_path}: invalid Android package_domain {package_domain!r}; "
+            f"must match {PACKAGE_DOMAIN_RE.pattern}."
+        )
+
+    raw_entry = android_map.optional_str("entrypoint").strip()
+    entrypoint = (
+        CallableTarget.parse(raw_entry, context=f"{pyproject_path}:tool.release-ops.android.entrypoint")
+        if raw_entry
+        else _discover_script_entrypoint(project_map, pyproject_path)
+    )
+
+    raw_enter = android_map.optional_str("enter_callable", default=DEFAULT_ENTER_CALLABLE).strip() or DEFAULT_ENTER_CALLABLE
+    enter_environment = CallableTarget.parse(
+        raw_enter,
+        context=f"{pyproject_path}:tool.release-ops.android.enter_callable",
+    )
+
+    raw_load = android_map.optional_str("load_callable").strip()
+    raw_loads = (*((raw_load,) if raw_load else ()), *android_map.optional_str_tuple("load_callables"))
+    load_targets = tuple(
+        CallableTarget.parse(
+            item,
+            context=f"{pyproject_path}:tool.release-ops.android.load_callable",
+        )
+        for item in raw_loads
+    )
+
+    configured_qt = android_map.optional_str_tuple("qt_modules")
+    qt_modules = configured_qt if configured_qt else DEFAULT_QT_MODULES
+    extra_recipes = android_map.optional_str_tuple("extra_recipes")
+    acquire_families = tuple(
+        CallableTarget.parse(
+            item,
+            context=f"{pyproject_path}:tool.release-ops.android.acquire_families",
+        )
+        for item in android_map.optional_str_tuple("acquire_families")
+    )
+
+    forbidden_ui_prefixes = tuple(
+        dict.fromkeys(
+            (*DEFAULT_FORBIDDEN_UI_PREFIXES, *android_map.optional_str_tuple("forbidden_ui_prefixes"))
+        )
+    )
+
+    strict_known_lazy = android_map.has("known_lazy")
+    known_pairs = (
+        tuple(sorted(android_map.submap_or_empty("known_lazy").to_str_dict().items()))
+        if strict_known_lazy
+        else DEFAULT_SHARED_KNOWN_LAZY
+    )
+
+    default_notif = f"{title} connected"
+    notification_title = android_map.optional_str("notification_title", default=default_notif).strip() or default_notif
+
+    return AndroidProjectSpec(
+        identity=identity,
+        title=title,
+        package_slug=package_slug,
+        package_domain=package_domain,
+        entrypoint=entrypoint,
+        enter_environment=enter_environment,
+        load_targets=load_targets,
+        qt_modules=qt_modules,
+        extra_recipes=extra_recipes,
+        acquire_families=acquire_families,
+        forbidden_ui_prefixes=forbidden_ui_prefixes,
+        known_lazy_imports=known_pairs,
+        strict_known_lazy=strict_known_lazy,
+        notification_title=notification_title,
+    )
