@@ -1,0 +1,116 @@
+name: Published PyPI Release Canary
+
+on:
+  workflow_call:
+    inputs:
+      release_ops_ref:
+        description: "Immutable 40-char commit SHA of OpenHCSDev/release-ops"
+        required: false
+        default: "main"
+        type: string
+      package_name:
+        description: "PyPI distribution name to install and verify"
+        required: true
+        type: string
+      package_extras:
+        description: "Optional comma-separated extras to install from PyPI"
+        required: false
+        default: ""
+        type: string
+      requested_version:
+        description: "Specific published version; blank installs latest stable release"
+        required: false
+        default: ""
+        type: string
+      python_version:
+        description: "Python version for canary installation"
+        required: false
+        default: "3.12"
+        type: string
+      macos_runner:
+        description: "GitHub-hosted macOS runner label"
+        required: false
+        default: "macos-15-intel"
+        type: string
+      headless_qt:
+        description: "Install Linux headless Qt libraries before running canary probe"
+        required: false
+        default: false
+        type: boolean
+      probe_command:
+        description: "Optional acceptance command executed by release-ops smoke-installed"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  pypi-canary:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ["ubuntu-latest", "windows-latest", "${{ inputs.macos_runner }}"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ inputs.python_version }}
+
+      - name: Install Linux headless Qt runtime
+        if: inputs.headless_qt && runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgl1 libegl1
+
+      - name: Install published PyPI package and release-ops
+        shell: bash
+        env:
+          RELEASE_OPS_REF: ${{ inputs.release_ops_ref }}
+          PACKAGE_NAME: ${{ inputs.package_name }}
+          PACKAGE_EXTRAS: ${{ inputs.package_extras }}
+          REQUESTED_VERSION: ${{ inputs.requested_version }}
+        run: |
+          set -euo pipefail
+          python -m pip install --upgrade pip
+          if [[ "$GITHUB_REPOSITORY" == "OpenHCSDev/release-ops" && "$RELEASE_OPS_REF" == "main" ]]; then
+            ro_spec="."
+          else
+            ro_spec="git+https://github.com/OpenHCSDev/release-ops@${RELEASE_OPS_REF}"
+          fi
+          req="$PACKAGE_NAME"
+          if [[ -n "$PACKAGE_EXTRAS" ]]; then
+            req="${req}[${PACKAGE_EXTRAS}]"
+          fi
+          if [[ -n "$REQUESTED_VERSION" ]]; then
+            req="${req}==${REQUESTED_VERSION}"
+          fi
+          python -m pip install "$req" "$ro_spec"
+          python -m pip check
+
+      - name: Run installed-package canary acceptance
+        shell: bash
+        env:
+          PACKAGE_NAME: ${{ inputs.package_name }}
+          PROBE_COMMAND: ${{ inputs.probe_command }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/published-canary-evidence"
+          probe_args=()
+          if [[ -n "$PROBE_COMMAND" ]]; then
+            probe_args+=(--probe-command "$PROBE_COMMAND")
+          fi
+          release-ops smoke-installed             --package "$PACKAGE_NAME"             --forbid-import-root "$GITHUB_WORKSPACE"             --evidence-directory "$RUNNER_TEMP/published-canary-evidence"             "${probe_args[@]}"
+
+      - name: Upload canary acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: published-canary-${{ matrix.os }}
+          path: ${{ runner.temp }}/published-canary-evidence
+          if-no-files-found: warn
+          retention-days: 14

@@ -1,0 +1,180 @@
+[
+  {
+    "path": "README.md",
+    "source_sha256": "b0e6e19c3536070604404c24ea4b472ee98db535eefdfa42d1297305e9aa2c19",
+    "audience": [
+      "OpenHCSDev maintainers",
+      "package integrators"
+    ],
+    "user_need": "Survey all CLI commands, composite actions, and reusable workflows shipped by release-ops.",
+    "diataxis": "reference",
+    "authority": [
+      {
+        "path": "src/release_ops/cli.py",
+        "sha256": "6f24f2b1ca99b3633ce360ccbbb33f423e62de746ef709dcae9b639acdf49a95",
+        "symbols": [
+          "build_parser"
+        ],
+        "role": "Declares the complete top-level CLI subcommand parser and subcommand names listed in README.md."
+      },
+      {
+        "path": "src/release_ops/versioning.py",
+        "sha256": "f06242c5590030898b4fb82bd08c52c9c652c11232d50f9cc7a64b5da6b9a7e0",
+        "symbols": [
+          "discover_project_identity"
+        ],
+        "role": "Owns discover_project_identity called by the README quick verification snippet."
+      }
+    ],
+    "findings": [],
+    "disposition": "keep",
+    "validation": [
+      "release-ops validate-docs --require-audit --require-quadrants"
+    ]
+  },
+  {
+    "path": "docs/source/index.rst",
+    "source_sha256": "c54958b4b4a9a46ae5816173caf4ba4a215a17a6fb6e44e9037a3301761d1dea",
+    "audience": [
+      "OpenHCSDev maintainers",
+      "contributors"
+    ],
+    "user_need": "Navigate directly to the tutorial, how-to, explanation, or reference quadrant.",
+    "diataxis": "explanation",
+    "authority": [
+      {
+        "path": "src/release_ops/__init__.py",
+        "sha256": "3faf54b04ce0d3cde3f2eb2e16b8c5fd59dc6f5d7a18bf76c57dee1c5605f7c1",
+        "role": "Defines package scope and version authority projected by Sphinx conf.py."
+      }
+    ],
+    "findings": [],
+    "disposition": "keep",
+    "validation": [
+      "sphinx-build -E -W --keep-going"
+    ]
+  },
+  {
+    "path": "docs/source/tutorials/first_project.rst",
+    "source_sha256": "3124a5a2da0177fc00019deeaf344fbc0635586faf0d63f2d914b1956ac6c0d5",
+    "audience": [
+      "new OpenHCSDev contributors"
+    ],
+    "user_need": "Run the end-to-end local verification loop on a package checkout.",
+    "diataxis": "tutorial",
+    "authority": [
+      {
+        "path": "src/release_ops/audit/no_typing_any.py",
+        "sha256": "a096a7f84c59170358eb7fa9302212160d81aeae9f01cfcfe4026ff18d239e56",
+        "symbols": [
+          "scan_repository"
+        ],
+        "role": "Implements scan_repository exercised in Step 1 of the tutorial."
+      },
+      {
+        "path": "src/release_ops/audit/test_slop.py",
+        "sha256": "31d8ca78d87988207e3931c8ec3fbc2825faa4e8b091bd13af4c45e1a1c86430",
+        "symbols": [
+          "scan_test_slop"
+        ],
+        "role": "Implements scan_test_slop exercised in Step 1 of the tutorial."
+      }
+    ],
+    "findings": [],
+    "disposition": "keep",
+    "validation": [
+      "release-ops validate-docs --require-audit --require-quadrants"
+    ]
+  },
+  {
+    "path": "docs/source/how_to/wire_workflows.rst",
+    "source_sha256": "0b4bbe704d3f23cd1dff8e306771face4fa1d1e2d39e61032e442ccaa68009fd",
+    "audience": [
+      "repository maintainers"
+    ],
+    "user_need": "Configure pyproject.toml tables and immutable reusable workflow calls.",
+    "diataxis": "how-to",
+    "authority": [
+      {
+        "path": "src/release_ops/harness.py",
+        "sha256": "22ecec52f38a2576a445da801e6079e7023f1f3a79eac84f891065880d50da66",
+        "symbols": [
+          "InstalledSmokeConfig"
+        ],
+        "role": "Owns InstalledSmokeConfig.resolve shown in the wheel-installed smoke how-to example."
+      },
+      {
+        "path": "src/release_ops/audit/action_pinning.py",
+        "sha256": "c0bdf930fbb43f9a1bd4a12691ac77d546ac3e4555f89c446585293fd7515305",
+        "symbols": [
+          "check_repository_workflows"
+        ],
+        "role": "Enforces 40-char immutable SHA pins across caller workflows."
+      }
+    ],
+    "findings": [],
+    "disposition": "keep",
+    "validation": [
+      "release-ops check-action-pins",
+      "release-ops validate-docs"
+    ]
+  },
+  {
+    "path": "docs/source/explanation/architecture.rst",
+    "source_sha256": "e4766242e600f0f9615c15de789c6257e4e010b5dbfe2db4b63f909cd66a3573",
+    "audience": [
+      "OpenHCSDev architects",
+      "maintainers"
+    ],
+    "user_need": "Understand why CI workflows delegate to one wheel-proven Python CLI.",
+    "diataxis": "explanation",
+    "authority": [
+      {
+        "path": "src/release_ops/installed_tests.py",
+        "sha256": "031bd91425e24b15db24f76bef147b4d849f648b779f79e810a12ff6bf82feb3",
+        "symbols": [
+          "run_installed_pytest"
+        ],
+        "role": "Strips checkout paths from sys.path and PYTHONPATH before invoking pytest."
+      },
+      {
+        "path": "src/release_ops/cli.py",
+        "sha256": "a70f1f5ae44b21d9705e40f70e528835662dbed403f195726e36ae8c1d1cee00",
+        "symbols": [
+          "main"
+        ],
+        "role": "Single CLI entry point shared by local worktree verification and GitHub Actions workflows."
+      }
+    ],
+    "findings": [],
+    "disposition": "keep",
+    "validation": [
+      "release-ops validate-docs"
+    ]
+  },
+  {
+    "path": "docs/source/reference/cli_and_config.rst",
+    "source_sha256": "a03e8187172f0bf27ead061662a3cbd3aa0ad64e4923643c55bdc9d6056add0d",
+    "audience": [
+      "package maintainers",
+      "CI engineers"
+    ],
+    "user_need": "Look up exact dataclass fields for test-slop, smoke harness, docs audit, and website tables.",
+    "diataxis": "reference",
+    "authority": [
+      {
+        "path": "src/release_ops/sphinx_ext.py",
+        "sha256": "bd843a1cf72fcca0bb55b8b617c6b54d2337516f292d478b51855b1dcc5195a9",
+        "symbols": [
+          "render_dataclass_fields_rst"
+        ],
+        "role": "Projects live dataclass field tables into the reference page at Sphinx build time."
+      }
+    ],
+    "findings": [],
+    "disposition": "keep",
+    "validation": [
+      "sphinx-build -E -W --keep-going"
+    ]
+  }
+]

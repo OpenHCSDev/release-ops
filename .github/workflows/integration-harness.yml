@@ -1,0 +1,164 @@
+name: Cross-OS Installed-Wheel Integration Harness
+
+on:
+  workflow_call:
+    inputs:
+      release_ops_ref:
+        description: "Immutable 40-char commit SHA of OpenHCSDev/release-ops"
+        required: false
+        default: "main"
+        type: string
+      linux_python_versions:
+        description: "JSON array of Python versions tested on ubuntu-latest"
+        required: false
+        default: '["3.11", "3.12", "3.13", "3.14"]'
+        type: string
+      cross_os_python_version:
+        description: "Python version tested on Windows and macOS runners"
+        required: false
+        default: "3.12"
+        type: string
+      macos_runner:
+        description: "GitHub-hosted macOS runner label"
+        required: false
+        default: "macos-15-intel"
+        type: string
+      submodules:
+        description: "Submodule checkout policy ('false', 'true', or 'recursive')"
+        required: false
+        default: "false"
+        type: string
+      dependency_source:
+        description: "Candidate dependency source ('pypi' or 'submodules')"
+        required: false
+        default: "pypi"
+        type: string
+      install_extras:
+        description: "Comma-separated package extras to install"
+        required: false
+        default: "dev"
+        type: string
+      pytest_args:
+        description: "Arguments forwarded to release-ops run-installed-tests"
+        required: false
+        default: "tests/ -q --tb=short"
+        type: string
+      collect_coverage:
+        description: "Collect installed-wheel coverage artifacts across matrix jobs"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUTF8: "1"
+  CUDA_VISIBLE_DEVICES: ""
+
+jobs:
+  linux-wheel-integration:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ${{ fromJSON(inputs.linux_python_versions) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: ${{ inputs.submodules }}
+
+      - id: setup-python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: Build wheelhouse and install candidate
+        env:
+          RELEASE_OPS_REF: ${{ inputs.release_ops_ref }}
+          DEPENDENCY_SOURCE: ${{ inputs.dependency_source }}
+          INSTALL_EXTRAS: ${{ inputs.install_extras }}
+          PYTHON_PATH: ${{ steps.setup-python.outputs.python-path }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REPOSITORY" == "OpenHCSDev/release-ops" && "$RELEASE_OPS_REF" == "main" ]]; then
+            ro_spec="."
+          else
+            ro_spec="git+https://github.com/OpenHCSDev/release-ops@${RELEASE_OPS_REF}"
+          fi
+          uv pip install --python "$PYTHON_PATH" build pytest pytest-cov "$ro_spec"
+          extra_args=()
+          if [[ -n "$INSTALL_EXTRAS" ]]; then
+            extra_args+=(--extras "$INSTALL_EXTRAS")
+          fi
+          release-ops install-candidate             --dependency-source "$DEPENDENCY_SOURCE"             --wheel-directory "$RUNNER_TEMP/wheelhouse"             "${extra_args[@]}"
+
+      - name: Run installed-wheel integration suite
+        env:
+          QT_QPA_PLATFORM: offscreen
+          PYTEST_ARGS: ${{ inputs.pytest_args }}
+          COLLECT_COV: ${{ inputs.collect_coverage }}
+        run: |
+          set -euo pipefail
+          read -r -a args <<< "$PYTEST_ARGS"
+          cov_flag=()
+          if [[ "$COLLECT_COV" == "true" ]]; then
+            cov_flag+=(--coverage)
+          fi
+          release-ops run-installed-tests "${cov_flag[@]}" --repo-root "$GITHUB_WORKSPACE" -- "${args[@]}"
+
+      - name: Upload coverage shard
+        if: inputs.collect_coverage
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-linux-py${{ matrix.python-version }}
+          path: .coverage*
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7
+
+  cross-os-wheel-integration:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ["windows-latest", "${{ inputs.macos_runner }}"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: ${{ inputs.submodules }}
+
+      - id: setup-python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ inputs.cross_os_python_version }}
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: Build wheelhouse and run installed-wheel tests
+        shell: bash
+        env:
+          RELEASE_OPS_REF: ${{ inputs.release_ops_ref }}
+          DEPENDENCY_SOURCE: ${{ inputs.dependency_source }}
+          INSTALL_EXTRAS: ${{ inputs.install_extras }}
+          PYTEST_ARGS: ${{ inputs.pytest_args }}
+          PYTHON_PATH: ${{ steps.setup-python.outputs.python-path }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REPOSITORY" == "OpenHCSDev/release-ops" && "$RELEASE_OPS_REF" == "main" ]]; then
+            ro_spec="."
+          else
+            ro_spec="git+https://github.com/OpenHCSDev/release-ops@${RELEASE_OPS_REF}"
+          fi
+          uv pip install --python "$PYTHON_PATH" build pytest "$ro_spec"
+          extra_args=()
+          if [[ -n "$INSTALL_EXTRAS" ]]; then
+            extra_args+=(--extras "$INSTALL_EXTRAS")
+          fi
+          release-ops install-candidate             --dependency-source "$DEPENDENCY_SOURCE"             --wheel-directory "$RUNNER_TEMP/wheelhouse"             "${extra_args[@]}"
+          read -r -a args <<< "$PYTEST_ARGS"
+          release-ops run-installed-tests --repo-root "$GITHUB_WORKSPACE" -- "${args[@]}"

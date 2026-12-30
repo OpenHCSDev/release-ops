@@ -1,0 +1,4 @@
+token_prefix = "PROJECT"
+html_files = ["index.html", "privacy.html", "support.html", "terms.html"]
+css_files = ["globals.css", "styles.css"]
+required_copy = ["release-ops", "MIT"]

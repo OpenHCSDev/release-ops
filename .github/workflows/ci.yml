@@ -9,6 +9,8 @@ on:
 
 permissions:
   contents: read
+  pages: write
+  id-token: write
 
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref }}
@@ -19,6 +21,25 @@ jobs:
     uses: ./.github/workflows/guardrails.yml
     with:
       ratchet_roots: "src tests"
+      enforce_test_slop: true
+
+  pr-checks:
+    uses: ./.github/workflows/pr-checks.yml
+    with:
+      install_extras: "dev"
+      invariants_pytest_args: "tests/ -q"
+
+  docs:
+    uses: ./.github/workflows/docs-sphinx.yml
+    with:
+      install_extras: "docs"
+      validate_docs: true
+      require_diataxis_quadrants: true
+
+  website:
+    uses: ./.github/workflows/website-pages.yml
+    with:
+      deploy_pages: true
 
   matrix:
     uses: ./.github/workflows/pytest-matrix.yml

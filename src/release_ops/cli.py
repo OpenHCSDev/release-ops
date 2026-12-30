@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import os
 import subprocess
@@ -17,6 +18,7 @@ from release_ops.audit.first_party_deps import (
 )
 from release_ops.audit.no_typing_any import ratchet_repository, scan_repository
 from release_ops.audit.refactor_r1 import run_r1_cli
+from release_ops.audit.test_slop import scan_test_slop
 from release_ops.audit.wheel_deployment import validate_wheel_deployment
 from release_ops.boundary import (
     BoundaryDecodeError,
@@ -24,6 +26,16 @@ from release_ops.boundary import (
     decode_json_str_tuple,
 )
 from release_ops.desktop.wheel_signing import sign_wheel, sign_with_powershell
+from release_ops.docs_audit import (
+    AuthoritySymbolError,
+    authority_digest_of,
+    validate_repository_docs,
+)
+from release_ops.harness import (
+    InstalledSmokeConfig,
+    InstalledSmokeError,
+    run_installed_smoke,
+)
 from release_ops.installed_tests import run_installed_pytest
 from release_ops.oidc_publish import (
     DEFAULT_PYPI_AUDIENCE,
@@ -69,6 +81,12 @@ from release_ops.versioning import (
     bump_project_version,
     discover_project_identity,
     stage_ci_candidate_version,
+)
+from release_ops.website import (
+    WebsiteBuildError,
+    build_project_website,
+    read_website_gallery_projection,
+    scaffold_standard_website,
 )
 from release_ops.wheelhouse import (
     CandidateDependencySource,
@@ -588,6 +606,130 @@ def _cmd_sign_wheel(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_check_test_slop(args: argparse.Namespace) -> int:
+    violations = scan_test_slop(
+        args.root.resolve(),
+        args.paths,
+        strict=args.strict,
+        base=args.base,
+        head=args.head,
+    )
+    for violation in violations:
+        print(violation.format())
+    if violations:
+        print(f"test-slop gate failed: {len(violations)} violation(s)")
+        return 1
+    mode = "strict" if args.strict else ("diff-strict" if (args.base and args.head) else "full-tree")
+    print(f"test-slop gate passed ({mode}): 0 violations")
+    return 0
+
+
+def _cmd_smoke_installed(args: argparse.Namespace) -> int:
+    forbidden_root = args.forbid_import_root.resolve()
+    try:
+        cfg = InstalledSmokeConfig.resolve(
+            forbidden_root,
+            distribution_override=args.package,
+            import_override=args.import_name,
+            timeout_override=args.timeout_seconds,
+        )
+        result = run_installed_smoke(
+            forbid_import_root=forbidden_root,
+            evidence_directory=args.evidence_directory.resolve(),
+            config=cfg,
+            extra_probe_commands=tuple(args.probe_commands),
+        )
+    except InstalledSmokeError as exc:
+        print(f"Installed smoke failed: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps(dataclasses.asdict(result), indent=2, sort_keys=True))
+    return 0
+
+
+def _cmd_validate_docs(args: argparse.Namespace) -> int:
+    if args.authority_digest:
+        auth_file, *symbols = args.authority_digest
+        try:
+            print(authority_digest_of(Path(auth_file).resolve(), tuple(symbols)))
+        except (OSError, AuthoritySymbolError) as exc:
+            print(f"Authority digest failed: {exc}", file=sys.stderr)
+            return 1
+        return 0
+
+    repo_root = args.root.resolve()
+    target_str = str(args.doc_root.resolve()) if args.doc_root else ""
+    if target_str and not Path(target_str).exists():
+        print(f"Documentation target does not exist: {target_str}", file=sys.stderr)
+        return 2
+    report = validate_repository_docs(
+        repo_root,
+        target_str,
+        require_audit_override=args.require_audit,
+        require_quadrants_override=args.require_quadrants,
+    )
+    for finding in report.findings:
+        print(finding.render(repo_root))
+    if report.findings:
+        print(
+            f"documentation validation failed: {len(report.findings)} finding(s) "
+            f"across {report.file_count} files and {report.block_count} Python blocks",
+            file=sys.stderr,
+        )
+        return 1
+    audit_note = (
+        f", {report.audited_count} audited documentation sources"
+        if report.audited_count > 0
+        else ""
+    )
+    print(
+        f"documentation validation passed: {report.file_count} files, "
+        f"{report.block_count} Python blocks{audit_note}"
+    )
+    return 0
+
+
+def _cmd_validate_gallery(args: argparse.Namespace) -> int:
+    try:
+        proj = read_website_gallery_projection(args.record_path.resolve())
+    except WebsiteBuildError as exc:
+        print(f"Gallery validation failed: {exc}", file=sys.stderr)
+        return 1
+    print(
+        f"Gallery projection valid: {len(proj.cards)} card(s), "
+        f"{len(proj.published_paths)} verified derivative(s)."
+    )
+    return 0
+
+
+def _cmd_build_website(args: argparse.Namespace) -> int:
+    try:
+        checked = build_project_website(args.root.resolve(), args.output.resolve())
+    except (WebsiteBuildError, VersionAuthorityError, BoundaryDecodeError) as exc:
+        print(f"Website build failed: {exc}", file=sys.stderr)
+        return 1
+    print(f"Built validated website at {args.output.resolve()}")
+    if checked:
+        print("Resolved local targets: " + ", ".join(checked))
+    return 0
+
+
+def _cmd_init_website(args: argparse.Namespace) -> int:
+    try:
+        site_dir = scaffold_standard_website(
+            args.root.resolve(),
+            display_title=args.title,
+            tagline=args.tagline,
+            docs_url=args.docs_url,
+            github_repo=args.github_repo,
+            overwrite=args.overwrite,
+        )
+    except (WebsiteBuildError, VersionAuthorityError, BoundaryDecodeError) as exc:
+        print(f"Website scaffold failed: {exc}", file=sys.stderr)
+        return 1
+    print(f"Scaffolded standard OpenHCSDev website at {site_dir}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="release-ops", description=__doc__)
     sub = parser.add_subparsers(dest="subcommand", required=True)
@@ -782,6 +924,77 @@ def build_parser() -> argparse.ArgumentParser:
     p_oidc.add_argument("--mint-url", default=DEFAULT_PYPI_MINT_URL)
     p_oidc.add_argument("--repository-url", default=DEFAULT_PYPI_UPLOAD_URL)
     p_oidc.set_defaults(handler=_cmd_publish_oidc)
+
+    p_slop = sub.add_parser(
+        "check-test-slop",
+        help="Enforce AST test-slop rules (no unit subdirs, mocks, fakes, or runtime patching).",
+    )
+    p_slop.add_argument("--root", type=Path, default=Path("."))
+    p_slop.add_argument("--strict", action="store_true")
+    p_slop.add_argument("--base", default="")
+    p_slop.add_argument("--head", default="")
+    p_slop.add_argument("paths", nargs="*", type=Path)
+    p_slop.set_defaults(handler=_cmd_check_test_slop)
+
+    p_smoke = sub.add_parser(
+        "smoke-installed",
+        help="Verify installed wheel import origin, console scripts, and isolated smoke probes.",
+    )
+    p_smoke.add_argument("--forbid-import-root", type=Path, required=True)
+    p_smoke.add_argument("--evidence-directory", type=Path, required=True)
+    p_smoke.add_argument("--package", default="")
+    p_smoke.add_argument("--import-name", default="")
+    p_smoke.add_argument("--timeout-seconds", type=float, default=0.0)
+    p_smoke.add_argument("--probe-command", dest="probe_commands", action="append", default=[])
+    p_smoke.set_defaults(handler=_cmd_smoke_installed)
+
+    p_docs = sub.add_parser(
+        "validate-docs",
+        help="Validate Diataxis editorial audits, AST Python snippets, and repository paths.",
+    )
+    p_docs.add_argument("--root", type=Path, default=Path("."))
+    p_docs.add_argument("--require-audit", action="store_true")
+    p_docs.add_argument("--require-quadrants", action="store_true")
+    p_docs.add_argument(
+        "--authority-digest",
+        nargs="+",
+        metavar=("PATH", "SYMBOL"),
+        default=None,
+    )
+    p_docs.add_argument("doc_root", nargs="?", type=Path, default=None)
+    p_docs.set_defaults(handler=_cmd_validate_docs)
+
+    p_gal = sub.add_parser(
+        "validate-gallery",
+        help="Validate gallery release-media-record.json derivatives and SHA-256 digests.",
+    )
+    p_gal.add_argument(
+        "record_path",
+        nargs="?",
+        type=Path,
+        default=Path("website/assets/gallery/release-media-record.json"),
+    )
+    p_gal.set_defaults(handler=_cmd_validate_gallery)
+
+    p_site = sub.add_parser(
+        "build-website",
+        help="Project tokens, validate links/anchors/gallery, and stage static GitHub Pages site.",
+    )
+    p_site.add_argument("--root", type=Path, default=Path("."))
+    p_site.add_argument("--output", type=Path, default=Path("_site"))
+    p_site.set_defaults(handler=_cmd_build_website)
+
+    p_init_site = sub.add_parser(
+        "init-website",
+        help="Scaffold a standard OpenHCSDev dark-theme static website under website/.",
+    )
+    p_init_site.add_argument("--root", type=Path, default=Path("."))
+    p_init_site.add_argument("--title", default="")
+    p_init_site.add_argument("--tagline", default="")
+    p_init_site.add_argument("--docs-url", default="")
+    p_init_site.add_argument("--github-repo", default="")
+    p_init_site.add_argument("--overwrite", action="store_true")
+    p_init_site.set_defaults(handler=_cmd_init_website)
 
     return parser
 
