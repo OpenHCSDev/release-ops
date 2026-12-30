@@ -60,9 +60,8 @@ jobs:
       - name: Install release-ops and uv
         env:
           RELEASE_OPS_REF: ${{ inputs.release_ops_ref }}
-          WORKFLOW_SHA: ${{ github.workflow_sha }}
         run: |
-          effective_ref="${RELEASE_OPS_REF:-${WORKFLOW_SHA:-main}}"
+          effective_ref="${RELEASE_OPS_REF:-main}"
           if [[ "$GITHUB_REPOSITORY" == "OpenHCSDev/release-ops" && ( -z "$RELEASE_OPS_REF" || "$RELEASE_OPS_REF" == "main" || "$effective_ref" == "$GITHUB_SHA" ) ]]; then
             spec="."
           else
@@ -154,14 +153,13 @@ jobs:
       - name: Run repository guardrail tests and NRA R1 changed-file comparison
         env:
           RELEASE_OPS_REF: ${{ inputs.release_ops_ref }}
-          WORKFLOW_SHA: ${{ github.workflow_sha }}
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
           RATCHET_ROOTS: ${{ inputs.ratchet_roots }}
           R1_BUDGET_SECONDS: ${{ inputs.r1_budget_seconds }}
         run: |
           set -euo pipefail
-          effective_ref="${RELEASE_OPS_REF:-${WORKFLOW_SHA:-main}}"
+          effective_ref="${RELEASE_OPS_REF:-main}"
           if [[ "$GITHUB_REPOSITORY" == "OpenHCSDev/release-ops" && ( -z "$RELEASE_OPS_REF" || "$RELEASE_OPS_REF" == "main" || "$effective_ref" == "$GITHUB_SHA" ) ]]; then
             spec="."
           else

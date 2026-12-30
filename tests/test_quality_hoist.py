@@ -336,3 +336,14 @@ def test_installed_smoke_harness_verifies_package_and_writes_evidence(tmp_path: 
             )
     finally:
         sys.path.remove(str(checkout_only))
+
+
+def test_reusable_workflows_forbid_caller_workflow_sha() -> None:
+    repo_root = Path(__file__).resolve().parents[1]
+    workflows_dir = repo_root / ".github" / "workflows"
+    offenders = [
+        wf_path.name
+        for wf_path in sorted(workflows_dir.glob("*.yml"))
+        if "workflow_sha" in wf_path.read_text(encoding="utf-8").lower()
+    ]
+    assert offenders == []
