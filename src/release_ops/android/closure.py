@@ -9,7 +9,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from release_ops.android.recipe_built import probe_script_path
-from release_ops.android.spec import ANDROID_ABSENT_C_EXTENSIONS, AndroidPackagingError, AndroidProjectSpec
+from release_ops.android.spec import (
+    ANDROID_ABSENT_C_EXTENSIONS,
+    AndroidPackagingError,
+    AndroidProjectSpec,
+)
 from release_ops.boundary import BoundaryDecodeError, BoundaryMap
 
 

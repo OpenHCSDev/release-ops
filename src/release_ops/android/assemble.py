@@ -24,8 +24,8 @@ from release_ops.android.recipe_built import (
     query_runtime_environment_facts,
     recipe_import_names,
 )
-from release_ops.boundary import BoundaryDecodeError, BoundaryMap
 from release_ops.android.spec import AndroidPackagingError, AndroidProjectSpec
+from release_ops.boundary import BoundaryDecodeError, BoundaryMap
 
 ANDROID_API_LEVEL = "35"
 ANDROID_MIN_API_LEVEL = "28"
@@ -180,13 +180,14 @@ def _populate_toolchain_buildozer_spec(
 
 def _stage_hatch_wheel_force_includes(package_root: Path, target_dir: Path) -> None:
     """Materialize ``[tool.hatch.build.targets.wheel.force-include]`` assets for editable source checkouts."""
-    repo_candidates = (package_root.parent.parent, package_root.parent)
-    pyproject_file = next(
-        (cand / "pyproject.toml" for cand in repo_candidates if (cand / "pyproject.toml").is_file()),
-        None,
-    )
-    if pyproject_file is None:
+    matches = [
+        cand / "pyproject.toml"
+        for cand in (package_root.parent.parent, package_root.parent)
+        if (cand / "pyproject.toml").is_file()
+    ]
+    if not matches:
         return
+    pyproject_file = matches[0]
     try:
         doc = BoundaryMap.from_toml(pyproject_file)
     except BoundaryDecodeError:

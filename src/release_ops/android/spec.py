@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-from abc import ABC, abstractmethod
-
 import re
+from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -33,6 +32,34 @@ DEFAULT_SHARED_KNOWN_LAZY: tuple[tuple[str, str], ...] = (
     (
         "psygnal._async -> trio",
         "trio. Qt: optional TrioBackend; Qt uses qasync/asyncio",
+    ),
+    (
+        "pyqt_reactive.protocols.widget_adapters -> pyqt_reactive.forms.widget_strategies",
+        "magicgui. Qt: optional magicgui widget adapter; DeclaredForms use PySide6 directly",
+    ),
+    (
+        "zmqruntime.remote_access.dispatch -> aiohttp",
+        "aiohttp. Server-only HTTP handler registration; thin clients use stdlib RelayConnection",
+    ),
+    (
+        "zmqruntime.remote_access.observation_wire -> aiohttp",
+        "aiohttp. Server-only WebSocket handler; thin clients use stdlib RelayConnection",
+    ),
+    (
+        "zmqruntime.remote_access.profiles -> aiohttp",
+        "aiohttp. Server-only connector resolver; thin clients use stdlib socket/ssl",
+    ),
+    (
+        "zmqruntime.remote_access.profiles -> aiohttp.abc",
+        "aiohttp.abc. Server-only connector resolver; thin clients use stdlib socket/ssl",
+    ),
+    (
+        "zmqruntime.transfer -> arraybridge.wire_frame",
+        "arraybridge.wire_frame. Frame encoder/decoder loaded on frame arrival",
+    ),
+    (
+        "zmqruntime.transfer -> numpy",
+        "numpy. LocalSharedMemoryPayload numpy view; remote thin clients decode QImage directly",
     ),
 )
 ANDROID_ABSENT_C_EXTENSIONS: tuple[str, ...] = (

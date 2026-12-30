@@ -6,6 +6,7 @@ import argparse
 import compileall
 import importlib
 import importlib.abc
+import importlib.machinery
 import importlib.metadata
 import json
 import platform
@@ -19,10 +20,16 @@ from pathlib import Path
 from types import ModuleType
 
 
+def _spec_file_origin(spec: importlib.machinery.ModuleSpec) -> str:
+    if spec.has_location:
+        return spec.origin or ""
+    return ""
+
+
 def _module_origin(module: ModuleType) -> str:
     spec = module.__spec__
-    if spec is not None and spec.has_location and spec.origin:
-        return spec.origin
+    if spec:
+        return _spec_file_origin(spec)
     return ""
 
 
