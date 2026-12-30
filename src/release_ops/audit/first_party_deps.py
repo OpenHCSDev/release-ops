@@ -56,7 +56,7 @@ FIRST_PARTY_REPOSITORIES: Mapping[NormalizedName, str] = MappingProxyType(
         canonicalize_name("streamviewer"): "OpenHCSDev/streamviewer",
         canonicalize_name("textual-diff-view"): "OpenHCSDev/textual-diff-view",
         canonicalize_name("textual-image"): "OpenHCSDev/textual-image",
-        canonicalize_name("textual-nominal"): "OpenHCSDev/textual-reactive",
+        canonicalize_name("textual-nominal"): "OpenHCSDev/textual-nominal",
         canonicalize_name("ui-theme"): "OpenHCSDev/ui-theme",
         canonicalize_name("zmqruntime"): "OpenHCSDev/ZMQRuntime",
     }
