@@ -9,7 +9,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from release_ops.android.recipe_built import probe_script_path
-from release_ops.android.spec import AndroidPackagingError, AndroidProjectSpec
+from release_ops.android.spec import ANDROID_ABSENT_C_EXTENSIONS, AndroidPackagingError, AndroidProjectSpec
 from release_ops.boundary import BoundaryDecodeError, BoundaryMap
 
 
@@ -82,6 +82,8 @@ def compute_apk_closure(
             "--output",
             str(output_path.resolve()),
         ]
+        for ext_name in ANDROID_ABSENT_C_EXTENSIONS:
+            cli_args.extend(("--blocked", ext_name))
         for search_path in spec.source_search_paths():
             cli_args.extend(("--search-path", str(search_path)))
         for load_target in spec.load_targets:

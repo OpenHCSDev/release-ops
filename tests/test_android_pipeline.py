@@ -97,14 +97,15 @@ def test_discover_spec_and_full_bundle_check_prunes_stale_entries(tmp_path: Path
 def test_bundle_check_blocks_android_absent_c_extensions_and_unshipped_lazy_imports(
     tmp_path: Path,
 ) -> None:
-    # 1. Eager import of _posixshmem (absent on Android Bionic) must fail isolated -S -B probe
-    bad_eager_repo = tmp_path / "bad_eager"
-    _create_sample_formgen_repo(
-        bad_eager_repo,
-        body_extra="\nimport _posixshmem  # Android Bionic omits POSIX shared memory\n",
-    )
-    with pytest.raises(AndroidPackagingError, match="Android Python APK omits C extension"):
-        run_full_bundle_check(bad_eager_repo, runtime_python=Path(sys.executable))
+    # 1. Eager import of C extensions absent on Android Bionic (_posixshmem, _bz2) must fail closure & -S -B probes
+    for ext_mod in ("_posixshmem", "_bz2"):
+        bad_eager_repo = tmp_path / f"bad_eager_{ext_mod}"
+        _create_sample_formgen_repo(
+            bad_eager_repo,
+            body_extra=f"\nimport {ext_mod}\n",
+        )
+        with pytest.raises(AndroidPackagingError, match="Android Python APK omits C extension"):
+            run_full_bundle_check(bad_eager_repo, runtime_python=Path(sys.executable))
 
     # 2. Function-local lazy import of an unshipped heavy package (numpy/zmq) must fail BFS check
     bad_lazy_repo = tmp_path / "bad_lazy"

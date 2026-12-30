@@ -56,6 +56,16 @@ class _AndroidAbsentExtensionBlocker(importlib.abc.MetaPathFinder):
         return None
 
 
+def _install_absent_extension_blocker(blocked_names: list[str]) -> None:
+    if not blocked_names:
+        return
+    blocked = frozenset(blocked_names)
+    for loaded_name in tuple(sys.modules):
+        if loaded_name in blocked or loaded_name.split(".")[0] in blocked:
+            del sys.modules[loaded_name]
+    sys.meta_path.insert(0, _AndroidAbsentExtensionBlocker(blocked))
+
+
 class _ModuleRootResolution(ABC):
     """Nominal presence/absence resolution for a loaded top-level Python module's filesystem root."""
 
@@ -118,6 +128,7 @@ def _run_closure_probe(args: argparse.Namespace) -> int:
             sys.path.insert(0, extra)
 
     stdlib = Path(sysconfig.get_paths().get("stdlib", "")).resolve()
+    _install_absent_extension_blocker(args.blocked)
     _invoke_callable_spec(args.enter)
 
     before = set(sys.modules)
@@ -265,7 +276,7 @@ def _run_compile_bytecode(args: argparse.Namespace) -> int:
 
 
 def _run_sandbox_import(args: argparse.Namespace) -> int:
-    sys.meta_path.insert(0, _AndroidAbsentExtensionBlocker(frozenset(args.blocked)))
+    _install_absent_extension_blocker(args.blocked)
     sys.path[:0] = [args.app_dir, args.recipes_dir]
 
     _invoke_callable_spec(args.enter)
@@ -282,6 +293,7 @@ def _build_probe_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="mode", required=True)
 
     p_cl = sub.add_parser("closure")
+    p_cl.add_argument("--blocked", action="append", default=[])
     p_cl.add_argument("--search-path", dest="search_paths", action="append", default=[])
     p_cl.add_argument("--enter", required=True)
     p_cl.add_argument("--entrypoint", required=True)

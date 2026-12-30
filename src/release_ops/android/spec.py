@@ -33,6 +33,19 @@ DEFAULT_SHARED_KNOWN_LAZY: tuple[tuple[str, str], ...] = (
         "trio. Qt: optional TrioBackend; Qt uses qasync/asyncio",
     ),
 )
+ANDROID_ABSENT_C_EXTENSIONS: tuple[str, ...] = (
+    "_bz2",
+    "_curses",
+    "_curses_panel",
+    "_dbm",
+    "_lzma",
+    "_multiprocessing",
+    "_posixshmem",
+    "_tkinter",
+    "_uuid",
+    "_zstd",
+    "readline",
+)
 COMPILED_RECIPE_DISTRIBUTIONS: tuple[tuple[str, str], ...] = (
     ("pydantic_core", "pydantic-core"),
     ("tree_sitter", "tree-sitter"),

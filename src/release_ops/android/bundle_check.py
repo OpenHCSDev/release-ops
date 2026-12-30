@@ -22,6 +22,7 @@ from release_ops.android.recipe_built import (
     recipe_import_names,
 )
 from release_ops.android.spec import (
+    ANDROID_ABSENT_C_EXTENSIONS,
     AndroidPackagingError,
     AndroidProjectSpec,
     discover_android_project_spec,
@@ -36,19 +37,6 @@ STATIC_GUARD_EXPRESSIONS: frozenset[str] = frozenset(
         '__name__ == "__main__"',
         "__name__ == '__main__'",
     }
-)
-ANDROID_ABSENT_C_EXTENSIONS: tuple[str, ...] = (
-    "_bz2",
-    "_curses",
-    "_curses_panel",
-    "_dbm",
-    "_lzma",
-    "_multiprocessing",
-    "_posixshmem",
-    "_tkinter",
-    "_uuid",
-    "_zstd",
-    "readline",
 )
 
 
