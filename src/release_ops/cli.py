@@ -48,6 +48,7 @@ from release_ops.harness import (
     run_installed_smoke,
 )
 from release_ops.installed_tests import run_installed_pytest
+from release_ops.sphinx_ext import build_project_docs
 from release_ops.oidc_publish import (
     DEFAULT_PYPI_AUDIENCE,
     DEFAULT_PYPI_MINT_URL,
@@ -844,6 +845,20 @@ def _cmd_build_website(args: argparse.Namespace) -> int:
     return 0
 
 
+
+def _cmd_build_docs(args: argparse.Namespace) -> int:
+    doc_override = str(args.doc_root.resolve()) if args.doc_root else ""
+    try:
+        return build_project_docs(
+            args.root.resolve(),
+            args.output.resolve(),
+            doc_root_override=doc_override,
+        )
+    except (FileNotFoundError, VersionAuthorityError, BoundaryDecodeError) as exc:
+        print(f"Sphinx build failed: {exc}", file=sys.stderr)
+        return 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="release-ops", description=__doc__)
     sub = parser.add_subparsers(dest="subcommand", required=True)
@@ -1127,6 +1142,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_docs.add_argument("doc_root", nargs="?", type=Path, default=None)
     p_docs.set_defaults(handler=_cmd_validate_docs)
+
+    p_bdocs = sub.add_parser(
+        "build-docs",
+        help="Build Sphinx HTML docs with strict warnings, projecting zero-copy conf.py when absent.",
+    )
+    p_bdocs.add_argument("--root", type=Path, default=Path("."))
+    p_bdocs.add_argument("--doc-root", type=Path, default=None)
+    p_bdocs.add_argument("--output", type=Path, default=Path("_docs_html"))
+    p_bdocs.set_defaults(handler=_cmd_build_docs)
 
     p_gal = sub.add_parser(
         "validate-gallery",

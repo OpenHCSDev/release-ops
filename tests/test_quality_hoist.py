@@ -297,6 +297,20 @@ def test_installed_smoke_harness_verifies_package_and_writes_evidence(tmp_path: 
         )
         == 0
     )
+    assert not (Path(__file__).resolve().parents[1] / "docs" / "source" / "conf.py").exists()
+    assert (
+        release_ops_main(
+            [
+                "build-docs",
+                "--root",
+                str(Path(__file__).resolve().parents[1]),
+                "--output",
+                str(tmp_path / "ro_docs_html"),
+            ]
+        )
+        == 0
+    )
+    assert (tmp_path / "ro_docs_html" / "index.html").is_file()
 
     checkout_only = tmp_path / "checkout_only_root"
     checkout_only.mkdir()

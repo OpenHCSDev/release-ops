@@ -548,7 +548,7 @@ jobs:
           if [[ -n "$QUICKSTART_COMMAND" ]]; then
             bash -euo pipefail -c "$QUICKSTART_COMMAND"
           fi
-          python -m sphinx -E -W --keep-going -b html "$DOCS_SOURCE_DIR" "$RUNNER_TEMP/sphinx-html"
+          release-ops build-docs --doc-root "$DOCS_SOURCE_DIR" --output "$RUNNER_TEMP/sphinx-html"
 
   website-validate:
     if: inputs.enable_website
