@@ -5,7 +5,6 @@ from __future__ import annotations
 import hashlib
 import sys
 import json
-from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -20,22 +19,6 @@ from release_ops.website import (
     build_project_website,
     read_website_gallery_projection,
 )
-
-
-@dataclass(frozen=True, slots=True)
-class SampleConfigRecord:
-    """Example configuration dataclass for Sphinx table projection."""
-
-    batch_size: int = 16
-    device: str = "cpu"
-
-
-class SampleFamilyRoot:
-    """Base family for Sphinx subclass table projection."""
-
-
-class SampleAlphaMember(SampleFamilyRoot):
-    """Alpha concrete implementation."""
 
 
 def _write_minimal_pyproject(repo: Path, extra_toml: str = "") -> None:
@@ -209,16 +192,16 @@ def test_diataxis_docs_validator_verifies_symbol_digests_and_catches_drift(tmp_p
 
 def test_sphinx_ext_renders_dataclass_and_family_tables() -> None:
     dc_lines = "\n".join(
-        render_dataclass_fields_rst(f"{__name__}:SampleConfigRecord")
+        render_dataclass_fields_rst("release_ops.website:WebsiteConfig")
     )
-    assert "``batch_size``" in dc_lines
-    assert "``16``" in dc_lines
+    assert "``source_dir``" in dc_lines
+    assert "``'website'``" in dc_lines
 
     fam_lines = "\n".join(
-        render_family_members_rst(f"{__name__}:SampleFamilyRoot")
+        render_family_members_rst("html.parser:HTMLParser")
     )
-    assert "``SampleAlphaMember``" in fam_lines
-    assert "Alpha concrete implementation." in fam_lines
+    assert "``_HtmlReferenceCollector``" in fam_lines
+    assert "release_ops.website" in fam_lines
 
 
 def test_website_scaffold_build_and_gallery_verification(tmp_path: Path) -> None:

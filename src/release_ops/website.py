@@ -202,20 +202,8 @@ class WebsiteConfig:
             if site_toml.is_file()
             else load_release_ops_section(resolved_root, "website")
         )
-        if cfg.is_empty():
-            source_dir = resolved_root / "website"
-            discovered_html = (
-                tuple(sorted(p.name for p in source_dir.glob("*.html")))
-                if source_dir.is_dir()
-                else ()
-            )
-            return cls(html_files=discovered_html or DEFAULT_HTML_FILES)
-
         source_rel = cfg.optional_str("source_dir", default="website") or "website"
-        source_dir = resolved_root / source_rel
         configured_html = cfg.optional_str_tuple("html_files", non_empty_items=True)
-        if not configured_html and source_dir.is_dir():
-            configured_html = tuple(sorted(p.name for p in source_dir.glob("*.html")))
         configured_css = cfg.optional_str_tuple("css_files", non_empty_items=True)
         return cls(
             source_dir=source_rel,
