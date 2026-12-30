@@ -1,7 +1,7 @@
 How-To: Wire Unified Quality CI, Diataxis Docs, and Zero-Copy Websites
 ======================================================================
 
-Call ``OpenHCSDev/release-ops/.github/workflows/quality-pipeline.yml@main`` in ``.github/workflows/ci.yml``. The pipeline resolves ``github.workflow_sha`` automatically at workflow start, so consumer repositories never duplicate per-job workflow calls or manual ``release_ops_ref`` pins.
+Call ``OpenHCSDev/release-ops/.github/workflows/quality-pipeline.yml@main`` in ``.github/workflows/ci.yml``. The pipeline defaults ``release_ops_ref`` to ``main`` across cross-repository workflow calls, so consumer repositories never duplicate per-job workflow calls or manual ref pins.
 
 Configure ``pyproject.toml``
 ----------------------------

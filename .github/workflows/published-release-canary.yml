@@ -71,14 +71,13 @@ jobs:
         shell: bash
         env:
           RELEASE_OPS_REF: ${{ inputs.release_ops_ref }}
-          WORKFLOW_SHA: ${{ github.workflow_sha }}
           PACKAGE_NAME: ${{ inputs.package_name }}
           PACKAGE_EXTRAS: ${{ inputs.package_extras }}
           REQUESTED_VERSION: ${{ inputs.requested_version }}
         run: |
           set -euo pipefail
           python -m pip install --upgrade pip
-          effective_ref="${RELEASE_OPS_REF:-${WORKFLOW_SHA:-main}}"
+          effective_ref="${RELEASE_OPS_REF:-main}"
           if [[ "$GITHUB_REPOSITORY" == "OpenHCSDev/release-ops" && ( -z "$RELEASE_OPS_REF" || "$RELEASE_OPS_REF" == "main" || "$effective_ref" == "$GITHUB_SHA" ) ]]; then
             ro_spec="."
           else

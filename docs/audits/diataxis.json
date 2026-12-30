@@ -44,7 +44,7 @@
     "authority": [
       {
         "path": "src/release_ops/__init__.py",
-        "sha256": "7b8b39f6a5a4ce19370b69654ec1680cc245dbfc1356690e74cafd5c1efe1442",
+        "sha256": "73f1f72ed27e1da5d5abdd110d6bed1baf452bb13124d1f509fad763f1f00a6c",
         "role": "Defines package scope and version authority projected by zero-copy Sphinx build-docs."
       }
     ],
@@ -88,7 +88,7 @@
   },
   {
     "path": "docs/source/how_to/wire_workflows.rst",
-    "source_sha256": "73890210d248a96475a1fc312ded899c6a7be64bbc0f94f736a6c07702e05205",
+    "source_sha256": "8a9146b94bc2ee6e33d7fb9a23cc64f346e951ffdfabf072e847389fb407ac91",
     "audience": [
       "repository maintainers"
     ],
