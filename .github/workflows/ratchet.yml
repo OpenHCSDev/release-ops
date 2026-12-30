@@ -103,7 +103,7 @@ jobs:
               --python "$(command -v python)" \
               --home "$nra_rt" --bin-dir "$nra_rt/bin" \
               --cache-home "$nra_rt/cache"
-            "$nra_rt/bin/nra" "${active_roots[@]}" --no-economics --parse-workers 1 --analysis-workers 0 --diff-base "$base" --fail-on-new
+            "$nra_rt/bin/nra" . --no-economics --parse-workers 1 --analysis-workers 0 --diff-base "$base" --fail-on-new
           fi
 
   nra-r1:

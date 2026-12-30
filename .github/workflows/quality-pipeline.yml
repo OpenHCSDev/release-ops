@@ -1,0 +1,610 @@
+name: Unified OpenHCSDev Quality Pipeline
+
+on:
+  workflow_call:
+    inputs:
+      release_ops_ref:
+        description: "Optional explicit release-ops SHA; defaults automatically to github.workflow_sha"
+        required: false
+        default: ""
+        type: string
+      ratchet_roots:
+        description: "Whitespace-separated Python roots scanned by agent-comms-ratchet and NRA R1"
+        required: false
+        default: "src"
+        type: string
+      r1_budget_seconds:
+        description: "Deadline in seconds for changed-file NRA R1 base/head comparison"
+        required: false
+        default: 600
+        type: number
+      submodules:
+        description: "Submodule checkout policy ('false', 'true', or 'recursive')"
+        required: false
+        default: "false"
+        type: string
+      dependency_source:
+        description: "Candidate dependency source ('pypi' or 'submodules')"
+        required: false
+        default: "pypi"
+        type: string
+      typing_any_mode:
+        description: "typing.Any/cast enforcement mode ('strict' or 'ratchet')"
+        required: false
+        default: "strict"
+        type: string
+      enforce_test_slop:
+        description: "Enforce AST test-slop gate across tests/ with diff-strict mode on PRs"
+        required: false
+        default: true
+        type: boolean
+      enable_wheel_matrix:
+        description: "Run cross-OS and multi-Python wheel-installed integration test matrix"
+        required: false
+        default: true
+        type: boolean
+      linux_python_versions:
+        description: "JSON array of Python versions tested on ubuntu-latest"
+        required: false
+        default: '["3.11", "3.12", "3.13", "3.14"]'
+        type: string
+      cross_os_python_version:
+        description: "Python version tested on Windows and macOS runners"
+        required: false
+        default: "3.12"
+        type: string
+      macos_runner:
+        description: "GitHub-hosted macOS runner label"
+        required: false
+        default: "macos-15-intel"
+        type: string
+      enable_cross_os:
+        description: "Run Windows and macOS wheel-installed tests alongside Ubuntu"
+        required: false
+        default: true
+        type: boolean
+      install_extras:
+        description: "Comma-separated package extras installed for integration and smoke runs"
+        required: false
+        default: "dev"
+        type: string
+      pytest_args:
+        description: "Arguments forwarded to release-ops run-installed-tests"
+        required: false
+        default: "tests/ -q --tb=short"
+        type: string
+      headless_qt:
+        description: "Install Linux headless Qt/OpenGL runtime libraries"
+        required: false
+        default: false
+        type: boolean
+      enable_smoke:
+        description: "Run isolated wheel-origin smoke acceptance and upload evidence receipt"
+        required: false
+        default: true
+        type: boolean
+      smoke_probe_command:
+        description: "Optional extra acceptance probe executed by release-ops smoke-installed"
+        required: false
+        default: ""
+        type: string
+      enable_docs:
+        description: "Validate Diataxis docs and build Sphinx HTML with strict warnings"
+        required: false
+        default: true
+        type: boolean
+      docs_source_dir:
+        description: "Path to Sphinx documentation root containing conf.py"
+        required: false
+        default: "docs/source"
+        type: string
+      docs_extras:
+        description: "Package extras defining Sphinx dependencies"
+        required: false
+        default: "docs"
+        type: string
+      require_diataxis_quadrants:
+        description: "Require all four Diataxis quadrants in editorial audit JSON"
+        required: false
+        default: true
+        type: boolean
+      quickstart_command:
+        description: "Optional quickstart smoke command executed in the built docs environment"
+        required: false
+        default: ""
+        type: string
+      enable_website:
+        description: "Build and validate zero-copy static project website"
+        required: false
+        default: true
+        type: boolean
+      deploy_pages:
+        description: "Deploy validated static website to GitHub Pages on default-branch pushes"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+env:
+  PYTHONUTF8: "1"
+  CUDA_VISIBLE_DEVICES: ""
+
+jobs:
+  structural-ratchet:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Validate GitHub Actions workflows with actionlint
+        env:
+          ACTIONLINT_VERSION: "1.7.12"
+          ACTIONLINT_LINUX_AMD64_SHA256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+        run: |
+          archive="$RUNNER_TEMP/actionlint.tar.gz"
+          executable="$RUNNER_TEMP/actionlint"
+          curl --fail --location --retry 3 --retry-all-errors \
+            --output "$archive" \
+            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          printf '%s  %s\n' "$ACTIONLINT_LINUX_AMD64_SHA256" "$archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
+          "$executable" -shellcheck= -pyflakes=
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Install release-ops and uv
+        env:
+          RELEASE_OPS_REF: ${{ inputs.release_ops_ref }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        run: |
+          set -euo pipefail
+          effective_ref="${RELEASE_OPS_REF:-${WORKFLOW_SHA:-main}}"
+          if [[ "$GITHUB_REPOSITORY" == "OpenHCSDev/release-ops" && ( -z "$RELEASE_OPS_REF" || "$RELEASE_OPS_REF" == "main" || "$effective_ref" == "$GITHUB_SHA" ) ]]; then
+            spec="."
+          else
+            spec="git+https://github.com/OpenHCSDev/release-ops@${effective_ref}"
+          fi
+          python -m pip install --quiet uv "$spec"
+
+      - name: Enforce action pins, first-party floors, typing.Any ban, and AST test-slop gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TYPING_ANY_MODE: ${{ inputs.typing_any_mode }}
+          ENFORCE_SLOP: ${{ inputs.enforce_test_slop }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          release-ops check-action-pins
+          if [[ -f pyproject.toml ]]; then
+            release-ops check-first-party-deps
+          fi
+          base="$BASE"
+          if [[ -z "$base" || "$base" =~ ^0+$ ]]; then
+            if git rev-parse --verify --quiet HEAD^ >/dev/null; then
+              base=$(git rev-parse HEAD^)
+            else
+              base="$HEAD"
+            fi
+          fi
+          if [[ "$TYPING_ANY_MODE" == "ratchet" ]]; then
+            release-ops check-no-typing-any-ratchet --base "$base" --head "$HEAD"
+          else
+            release-ops check-no-typing-any
+          fi
+          if [[ "$ENFORCE_SLOP" == "true" ]]; then
+            release-ops check-test-slop --base "$base" --head "$HEAD"
+          fi
+
+      - name: Run NominalRefactorAdvisor@main structural diff ratchet
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          RATCHET_ROOTS: ${{ inputs.ratchet_roots }}
+        run: |
+          set -euo pipefail
+          base="$BASE"
+          if [[ -z "$base" || "$base" =~ ^0+$ ]]; then
+            if git rev-parse --verify --quiet HEAD^ >/dev/null; then
+              base=$(git rev-parse HEAD^)
+            else
+              base="$HEAD"
+            fi
+          fi
+          read -r -a roots <<< "$RATCHET_ROOTS"
+          active_roots=()
+          for root in "${roots[@]}"; do
+            if [[ -e "$root" ]]; then
+              active_roots+=("$root")
+            fi
+          done
+          if [[ "${#active_roots[@]}" -gt 0 ]]; then
+            nra_src="$RUNNER_TEMP/nra-src"
+            nra_rt="$RUNNER_TEMP/nra-rt"
+            git clone --quiet --depth 1 --branch main https://github.com/OpenHCSDev/NominalRefactorAdvisor.git "$nra_src"
+            uvx --python 3.14 --from "$nra_src" nra install "$nra_src" \
+              --revision "$(git -C "$nra_src" rev-parse HEAD)" \
+              --python "$(command -v python)" \
+              --home "$nra_rt" --bin-dir "$nra_rt/bin" \
+              --cache-home "$nra_rt/cache"
+            "$nra_rt/bin/nra" . --no-economics --parse-workers 1 --analysis-workers 0 --diff-base "$base" --fail-on-new
+          fi
+
+  nra-r1:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          submodules: ${{ inputs.submodules }}
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install tool launcher
+        run: python -m pip install --quiet uv
+
+      - name: Run NRA R1 changed-file comparison
+        env:
+          RELEASE_OPS_REF: ${{ inputs.release_ops_ref }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          RATCHET_ROOTS: ${{ inputs.ratchet_roots }}
+          R1_BUDGET_SECONDS: ${{ inputs.r1_budget_seconds }}
+        run: |
+          set -euo pipefail
+          effective_ref="${RELEASE_OPS_REF:-${WORKFLOW_SHA:-main}}"
+          if [[ "$GITHUB_REPOSITORY" == "OpenHCSDev/release-ops" && ( -z "$RELEASE_OPS_REF" || "$RELEASE_OPS_REF" == "main" || "$effective_ref" == "$GITHUB_SHA" ) ]]; then
+            spec="."
+          else
+            spec="git+https://github.com/OpenHCSDev/release-ops@${effective_ref}"
+          fi
+          nra_spec="git+https://github.com/OpenHCSDev/NominalRefactorAdvisor@main"
+          if [[ -d ".github/tests" ]]; then
+            uv run --no-project --python 3.12 \
+              --with pytest --with pyyaml --with "$spec" --with "$nra_spec" \
+              python -m pytest --noconftest -o addopts='' .github/tests -q
+          fi
+          base="$BASE"
+          if [[ -z "$base" || "$base" =~ ^0+$ ]]; then
+            if git rev-parse --verify --quiet HEAD^ >/dev/null; then
+              base=$(git rev-parse HEAD^)
+            else
+              base="$HEAD"
+            fi
+          fi
+          read -r -a roots <<< "$RATCHET_ROOTS"
+          root_args=()
+          for root in "${roots[@]}"; do
+            if [[ -e "$root" ]]; then
+              root_args+=(--source-root "$root")
+            fi
+          done
+          uv run --no-project --python 3.12 \
+            --with "$spec" --with "$nra_spec" \
+            release-ops check-r1 \
+              --base "$base" \
+              --head "$HEAD" \
+              --scratch-root "$RUNNER_TEMP/release-ops-r1" \
+              --budget-seconds "$R1_BUDGET_SECONDS" \
+              "${root_args[@]}"
+
+  linux-wheel-tests:
+    if: inputs.enable_wheel_matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ${{ fromJSON(inputs.linux_python_versions) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: ${{ inputs.submodules }}
+
+      - id: setup-python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: Install Linux headless Qt runtime
+        if: inputs.headless_qt
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libdbus-1-3 libegl1 libfontconfig1 libgl1 libxkbcommon0 libxkbcommon-x11-0
+
+      - name: Build wheelhouse and run installed-wheel integration tests
+        env:
+          QT_QPA_PLATFORM: offscreen
+          RELEASE_OPS_REF: ${{ inputs.release_ops_ref }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+          DEPENDENCY_SOURCE: ${{ inputs.dependency_source }}
+          INSTALL_EXTRAS: ${{ inputs.install_extras }}
+          PYTEST_ARGS: ${{ inputs.pytest_args }}
+          PYTHON_PATH: ${{ steps.setup-python.outputs.python-path }}
+        run: |
+          set -euo pipefail
+          effective_ref="${RELEASE_OPS_REF:-${WORKFLOW_SHA:-main}}"
+          if [[ "$GITHUB_REPOSITORY" == "OpenHCSDev/release-ops" && ( -z "$RELEASE_OPS_REF" || "$RELEASE_OPS_REF" == "main" || "$effective_ref" == "$GITHUB_SHA" ) ]]; then
+            ro_spec="."
+          else
+            ro_spec="git+https://github.com/OpenHCSDev/release-ops@${effective_ref}"
+          fi
+          uv pip install --python "$PYTHON_PATH" build pytest "$ro_spec"
+          extra_args=()
+          if [[ -n "$INSTALL_EXTRAS" ]]; then
+            extra_args+=(--extras "$INSTALL_EXTRAS")
+          fi
+          release-ops install-candidate \
+            --dependency-source "$DEPENDENCY_SOURCE" \
+            --wheel-directory "$RUNNER_TEMP/wheelhouse" \
+            "${extra_args[@]}"
+          read -r -a args <<< "$PYTEST_ARGS"
+          release-ops run-installed-tests --repo-root "$GITHUB_WORKSPACE" -- "${args[@]}"
+
+  cross-os-wheel-tests:
+    if: inputs.enable_wheel_matrix && inputs.enable_cross_os
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ["windows-latest", "${{ inputs.macos_runner }}"]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: ${{ inputs.submodules }}
+
+      - id: setup-python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ inputs.cross_os_python_version }}
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: Build wheelhouse and run installed-wheel tests
+        shell: bash
+        env:
+          RELEASE_OPS_REF: ${{ inputs.release_ops_ref }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+          DEPENDENCY_SOURCE: ${{ inputs.dependency_source }}
+          INSTALL_EXTRAS: ${{ inputs.install_extras }}
+          PYTEST_ARGS: ${{ inputs.pytest_args }}
+          PYTHON_PATH: ${{ steps.setup-python.outputs.python-path }}
+        run: |
+          set -euo pipefail
+          effective_ref="${RELEASE_OPS_REF:-${WORKFLOW_SHA:-main}}"
+          if [[ "$GITHUB_REPOSITORY" == "OpenHCSDev/release-ops" && ( -z "$RELEASE_OPS_REF" || "$RELEASE_OPS_REF" == "main" || "$effective_ref" == "$GITHUB_SHA" ) ]]; then
+            ro_spec="."
+          else
+            ro_spec="git+https://github.com/OpenHCSDev/release-ops@${effective_ref}"
+          fi
+          uv pip install --python "$PYTHON_PATH" build pytest "$ro_spec"
+          extra_args=()
+          if [[ -n "$INSTALL_EXTRAS" ]]; then
+            extra_args+=(--extras "$INSTALL_EXTRAS")
+          fi
+          release-ops install-candidate \
+            --dependency-source "$DEPENDENCY_SOURCE" \
+            --wheel-directory "$RUNNER_TEMP/wheelhouse" \
+            "${extra_args[@]}"
+          read -r -a args <<< "$PYTEST_ARGS"
+          release-ops run-installed-tests --repo-root "$GITHUB_WORKSPACE" -- "${args[@]}"
+
+  installed-smoke:
+    if: inputs.enable_smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: ${{ inputs.submodules }}
+
+      - id: setup-python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ inputs.cross_os_python_version }}
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: Install Linux headless Qt runtime
+        if: inputs.headless_qt
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libdbus-1-3 libegl1 libfontconfig1 libgl1 libxkbcommon0 libxkbcommon-x11-0
+
+      - name: Build wheelhouse and verify isolated smoke acceptance
+        env:
+          RELEASE_OPS_REF: ${{ inputs.release_ops_ref }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+          DEPENDENCY_SOURCE: ${{ inputs.dependency_source }}
+          INSTALL_EXTRAS: ${{ inputs.install_extras }}
+          SMOKE_PROBE: ${{ inputs.smoke_probe_command }}
+          PYTHON_PATH: ${{ steps.setup-python.outputs.python-path }}
+        run: |
+          set -euo pipefail
+          effective_ref="${RELEASE_OPS_REF:-${WORKFLOW_SHA:-main}}"
+          if [[ "$GITHUB_REPOSITORY" == "OpenHCSDev/release-ops" && ( -z "$RELEASE_OPS_REF" || "$RELEASE_OPS_REF" == "main" || "$effective_ref" == "$GITHUB_SHA" ) ]]; then
+            ro_spec="."
+          else
+            ro_spec="git+https://github.com/OpenHCSDev/release-ops@${effective_ref}"
+          fi
+          uv pip install --python "$PYTHON_PATH" build "$ro_spec"
+          extra_args=()
+          if [[ -n "$INSTALL_EXTRAS" ]]; then
+            extra_args+=(--extras "$INSTALL_EXTRAS")
+          fi
+          release-ops install-candidate \
+            --dependency-source "$DEPENDENCY_SOURCE" \
+            --wheel-directory "$RUNNER_TEMP/smoke-wheels" \
+            "${extra_args[@]}"
+          mkdir -p "$RUNNER_TEMP/installed-smoke-evidence"
+          probe_args=()
+          if [[ -n "$SMOKE_PROBE" ]]; then
+            probe_args+=(--probe-command "$SMOKE_PROBE")
+          fi
+          release-ops smoke-installed \
+            --forbid-import-root "$GITHUB_WORKSPACE" \
+            --evidence-directory "$RUNNER_TEMP/installed-smoke-evidence" \
+            "${probe_args[@]}"
+
+      - name: Upload smoke acceptance receipt
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installed-smoke-evidence
+          path: ${{ runner.temp }}/installed-smoke-evidence
+          if-no-files-found: ignore
+          retention-days: 7
+
+  diataxis-docs:
+    if: inputs.enable_docs
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: ${{ inputs.submodules }}
+
+      - id: setup-python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ inputs.cross_os_python_version }}
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: Install Linux headless Qt runtime
+        if: inputs.headless_qt
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libdbus-1-3 libegl1 libfontconfig1 libgl1 libxkbcommon0 libxkbcommon-x11-0
+
+      - name: Build clean docs environment, validate Diataxis audit, and run Sphinx
+        env:
+          QT_QPA_PLATFORM: offscreen
+          RELEASE_OPS_REF: ${{ inputs.release_ops_ref }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+          DEPENDENCY_SOURCE: ${{ inputs.dependency_source }}
+          DOCS_EXTRAS: ${{ inputs.docs_extras }}
+          DOCS_SOURCE_DIR: ${{ inputs.docs_source_dir }}
+          REQUIRE_QUADRANTS: ${{ inputs.require_diataxis_quadrants }}
+          QUICKSTART_COMMAND: ${{ inputs.quickstart_command }}
+          PYTHON_PATH: ${{ steps.setup-python.outputs.python-path }}
+        run: |
+          set -euo pipefail
+          effective_ref="${RELEASE_OPS_REF:-${WORKFLOW_SHA:-main}}"
+          if [[ "$GITHUB_REPOSITORY" == "OpenHCSDev/release-ops" && ( -z "$RELEASE_OPS_REF" || "$RELEASE_OPS_REF" == "main" || "$effective_ref" == "$GITHUB_SHA" ) ]]; then
+            ro_spec="."
+          else
+            ro_spec="git+https://github.com/OpenHCSDev/release-ops@${effective_ref}"
+          fi
+          uv pip install --python "$PYTHON_PATH" build "$ro_spec"
+          extra_args=()
+          if [[ -n "$DOCS_EXTRAS" ]]; then
+            extra_args+=(--extras "$DOCS_EXTRAS")
+          fi
+          if [[ "$DEPENDENCY_SOURCE" == "submodules" ]]; then
+            extra_args+=(--local-project-extra docs)
+          fi
+          release-ops install-candidate \
+            --dependency-source "$DEPENDENCY_SOURCE" \
+            --wheel-directory "$RUNNER_TEMP/docs-wheelhouse" \
+            "${extra_args[@]}"
+          doc_flags=()
+          if [[ "$REQUIRE_QUADRANTS" == "true" ]]; then
+            doc_flags+=(--require-audit --require-quadrants)
+          fi
+          release-ops validate-docs "${doc_flags[@]}" "$DOCS_SOURCE_DIR"
+          if [[ -n "$QUICKSTART_COMMAND" ]]; then
+            bash -euo pipefail -c "$QUICKSTART_COMMAND"
+          fi
+          python -m sphinx -E -W --keep-going -b html "$DOCS_SOURCE_DIR" "$RUNNER_TEMP/sphinx-html"
+
+  website-validate:
+    if: inputs.enable_website
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: ${{ inputs.submodules }}
+
+      - id: setup-python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ inputs.cross_os_python_version }}
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: Build and validate zero-copy static project website
+        env:
+          RELEASE_OPS_REF: ${{ inputs.release_ops_ref }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+          PYTHON_PATH: ${{ steps.setup-python.outputs.python-path }}
+        run: |
+          set -euo pipefail
+          effective_ref="${RELEASE_OPS_REF:-${WORKFLOW_SHA:-main}}"
+          if [[ "$GITHUB_REPOSITORY" == "OpenHCSDev/release-ops" && ( -z "$RELEASE_OPS_REF" || "$RELEASE_OPS_REF" == "main" || "$effective_ref" == "$GITHUB_SHA" ) ]]; then
+            ro_spec="."
+          else
+            ro_spec="git+https://github.com/OpenHCSDev/release-ops@${effective_ref}"
+          fi
+          uv pip install --python "$PYTHON_PATH" "$ro_spec"
+          release-ops build-website --output _site
+
+      - name: Upload validated Pages artifact
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: _site
+
+  website-deploy:
+    if: inputs.enable_website && inputs.deploy_pages && github.event_name != 'pull_request' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    needs: website-validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Configure Pages
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

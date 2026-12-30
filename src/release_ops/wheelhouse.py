@@ -194,7 +194,7 @@ def build_and_install_candidate(
             wheel_directory,
             local_project_extras,
         )
-    elif not published_wheel_requirements:
+    elif not published_wheel_requirements and discover_local_projects(repo_root):
         raise RuntimeError(
             "PyPI candidate installation requires the readiness job's "
             "metadata-derived wheel requirements."

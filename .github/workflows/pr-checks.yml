@@ -1,0 +1,219 @@
+name: PR Quality and Smoke Checks
+
+on:
+  workflow_call:
+    inputs:
+      release_ops_ref:
+        description: "Immutable 40-char commit SHA of OpenHCSDev/release-ops"
+        required: false
+        default: ""
+        type: string
+      python_version:
+        description: "Python version for installed candidate checks"
+        required: false
+        default: "3.12"
+        type: string
+      submodules:
+        description: "Submodule checkout policy ('false', 'true', or 'recursive')"
+        required: false
+        default: "false"
+        type: string
+      dependency_source:
+        description: "Candidate dependency source ('pypi' or 'submodules')"
+        required: false
+        default: "pypi"
+        type: string
+      install_extras:
+        description: "Comma-separated package extras to install"
+        required: false
+        default: "dev"
+        type: string
+      xvfb_qt:
+        description: "Install Linux Qt/Mesa software OpenGL runtime and execute invariants under Xvfb"
+        required: false
+        default: false
+        type: boolean
+      invariants_pytest_args:
+        description: "Pytest targets and flags for invariants-and-parity job"
+        required: false
+        default: "tests/ -q --tb=short"
+        type: string
+      smoke_pytest_args:
+        description: "Optional pytest targets for smoke job before installed-package probe"
+        required: false
+        default: ""
+        type: string
+      smoke_probe_command:
+        description: "Optional extra command executed by release-ops smoke-installed"
+        required: false
+        default: ""
+        type: string
+      enforce_test_slop:
+        description: "Enforce AST test-slop gate with diff-strict mode on PRs"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUTF8: "1"
+  CUDA_VISIBLE_DEVICES: ""
+
+jobs:
+  invariants-and-parity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          submodules: ${{ inputs.submodules }}
+
+      - id: setup-python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ inputs.python_version }}
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: Install native Qt and software OpenGL test runtime
+        if: inputs.xvfb_qt
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends             libgl1 libegl1 libgl1-mesa-dri libglx-mesa0 libopengl0             libdbus-1-3 libfontconfig1 libglib2.0-0 libxcb-shape0             libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0             libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-xinerama0             libxcb-xfixes0 xauth xvfb
+
+      - name: Build and install candidate wheels
+        env:
+          RELEASE_OPS_REF: ${{ inputs.release_ops_ref }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+          DEPENDENCY_SOURCE: ${{ inputs.dependency_source }}
+          INSTALL_EXTRAS: ${{ inputs.install_extras }}
+          PYTHON_PATH: ${{ steps.setup-python.outputs.python-path }}
+        run: |
+          set -euo pipefail
+          effective_ref="${RELEASE_OPS_REF:-${WORKFLOW_SHA:-main}}"
+          if [[ "$GITHUB_REPOSITORY" == "OpenHCSDev/release-ops" && ( -z "$RELEASE_OPS_REF" || "$RELEASE_OPS_REF" == "main" || "$effective_ref" == "$GITHUB_SHA" ) ]]; then
+            ro_spec="."
+          else
+            ro_spec="git+https://github.com/OpenHCSDev/release-ops@${effective_ref}"
+          fi
+          uv pip install --python "$PYTHON_PATH" build pytest "$ro_spec"
+          extra_args=()
+          if [[ -n "$INSTALL_EXTRAS" ]]; then
+            extra_args+=(--extras "$INSTALL_EXTRAS")
+          fi
+          release-ops install-candidate             --dependency-source "$DEPENDENCY_SOURCE"             --wheel-directory "$RUNNER_TEMP/candidate-wheels"             "${extra_args[@]}"
+
+      - name: Enforce typing.Any ban and AST test-slop gate
+        env:
+          ENFORCE_SLOP: ${{ inputs.enforce_test_slop }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          release-ops check-no-typing-any
+          if [[ "$ENFORCE_SLOP" == "true" ]]; then
+            base="$BASE"
+            if [[ -z "$base" || "$base" =~ ^0+$ ]]; then
+              if git rev-parse --verify --quiet HEAD^ >/dev/null; then
+                base=$(git rev-parse HEAD^)
+              else
+                base="$HEAD"
+              fi
+            fi
+            release-ops check-test-slop --base "$base" --head "$HEAD"
+          fi
+
+      - name: Run installed-wheel invariants and parity tests
+        env:
+          XVFB_QT: ${{ inputs.xvfb_qt }}
+          PYTEST_ARGS: ${{ inputs.invariants_pytest_args }}
+        run: |
+          set -euo pipefail
+          read -r -a args <<< "$PYTEST_ARGS"
+          if [[ "$XVFB_QT" == "true" ]]; then
+            export QT_QPA_PLATFORM=xcb
+            export QT_XCB_GL_INTEGRATION=xcb_glx
+            export LIBGL_ALWAYS_SOFTWARE=1
+            xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24 +extension GLX"               release-ops run-installed-tests --repo-root "$GITHUB_WORKSPACE" -- "${args[@]}"
+          else
+            export QT_QPA_PLATFORM=offscreen
+            release-ops run-installed-tests --repo-root "$GITHUB_WORKSPACE" -- "${args[@]}"
+          fi
+
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: ${{ inputs.submodules }}
+
+      - id: setup-python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ inputs.python_version }}
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: Install headless Qt libraries
+        if: inputs.xvfb_qt
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends             libgl1 libegl1 libopengl0 libdbus-1-3 libfontconfig1 libglib2.0-0 libxkbcommon-x11-0
+
+      - name: Build and install candidate wheels
+        env:
+          RELEASE_OPS_REF: ${{ inputs.release_ops_ref }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+          DEPENDENCY_SOURCE: ${{ inputs.dependency_source }}
+          INSTALL_EXTRAS: ${{ inputs.install_extras }}
+          PYTHON_PATH: ${{ steps.setup-python.outputs.python-path }}
+        run: |
+          set -euo pipefail
+          effective_ref="${RELEASE_OPS_REF:-${WORKFLOW_SHA:-main}}"
+          if [[ "$GITHUB_REPOSITORY" == "OpenHCSDev/release-ops" && ( -z "$RELEASE_OPS_REF" || "$RELEASE_OPS_REF" == "main" || "$effective_ref" == "$GITHUB_SHA" ) ]]; then
+            ro_spec="."
+          else
+            ro_spec="git+https://github.com/OpenHCSDev/release-ops@${effective_ref}"
+          fi
+          uv pip install --python "$PYTHON_PATH" build pytest "$ro_spec"
+          extra_args=()
+          if [[ -n "$INSTALL_EXTRAS" ]]; then
+            extra_args+=(--extras "$INSTALL_EXTRAS")
+          fi
+          release-ops install-candidate             --dependency-source "$DEPENDENCY_SOURCE"             --wheel-directory "$RUNNER_TEMP/smoke-wheels"             "${extra_args[@]}"
+
+      - name: Run smoke pytest journeys
+        if: inputs.smoke_pytest_args != ''
+        env:
+          SMOKE_PYTEST_ARGS: ${{ inputs.smoke_pytest_args }}
+        run: |
+          set -euo pipefail
+          read -r -a args <<< "$SMOKE_PYTEST_ARGS"
+          release-ops run-installed-tests --repo-root "$GITHUB_WORKSPACE" -- "${args[@]}"
+
+      - name: Verify installed wheel import origin, entry points, and smoke probe
+        env:
+          SMOKE_PROBE: ${{ inputs.smoke_probe_command }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/installed-smoke-evidence"
+          probe_args=()
+          if [[ -n "$SMOKE_PROBE" ]]; then
+            probe_args+=(--probe-command "$SMOKE_PROBE")
+          fi
+          release-ops smoke-installed             --forbid-import-root "$GITHUB_WORKSPACE"             --evidence-directory "$RUNNER_TEMP/installed-smoke-evidence"             "${probe_args[@]}"
+
+      - name: Upload smoke acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pr-smoke-evidence
+          path: ${{ runner.temp }}/installed-smoke-evidence
+          if-no-files-found: ignore
+          retention-days: 7

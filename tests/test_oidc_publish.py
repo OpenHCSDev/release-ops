@@ -18,7 +18,7 @@ from release_ops.oidc_publish import (
 )
 
 
-class _MockOidcHandler(BaseHTTPRequestHandler):
+class _LocalOidcHandler(BaseHTTPRequestHandler):
     def do_GET(self) -> None:  # noqa: N802
         auth = self.headers.get("Authorization", "")
         if auth != "bearer gh-req-secret" or "audience=pypi" not in self.path:
@@ -55,7 +55,7 @@ def test_publish_distributions_via_oidc_exchanges_jwt_and_masks_token(
     wheel = tmp_path / "pkg-0.1.0-py3-none-any.whl"
     wheel.write_bytes(b"wheel")
 
-    server = HTTPServer(("127.0.0.1", 0), _MockOidcHandler)
+    server = HTTPServer(("127.0.0.1", 0), _LocalOidcHandler)
     port = server.server_address[1]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()

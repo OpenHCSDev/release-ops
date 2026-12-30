@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "release-ops"
 dynamic = ["version"]
-description = "Shared typed release tooling, structural guardrails, and composable CI/CD workflows for OpenHCSDev"
+description = "Shared typed release tooling, integration harness, Diataxis documentation validator, website builder, and composable CI/CD workflows for OpenHCSDev"
 readme = "README.md"
 requires-python = ">=3.11"
 license = {text = "MIT"}
@@ -21,6 +21,11 @@ dev = [
     "pytest>=8.0",
     "twine>=6.0",
 ]
+docs = [
+    "docutils>=0.20",
+    "sphinx>=8.0",
+    "sphinx-rtd-theme>=3.0",
+]
 
 [project.scripts]
 release-ops = "release_ops.cli:main"
@@ -33,3 +38,20 @@ packages = ["src/release_ops"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.release-ops.test-slop]
+strict_by_default = true
+
+[tool.release-ops.harness]
+require_console_scripts = true
+expected_console_scripts = ["release-ops"]
+probe_commands = ["release-ops --help"]
+
+[tool.release-ops.docs]
+doc_root = "docs/source"
+audit_root = "docs/audits"
+require_audit = true
+require_quadrants = true
+
+[tool.nominal-refactor-advisor]
+public-modules = ["release_ops", "docs.source.conf"]

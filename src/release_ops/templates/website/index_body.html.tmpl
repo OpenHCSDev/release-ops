@@ -1,0 +1,34 @@
+      <section class="hero" id="top">
+        <span class="kicker">OpenHCSDev Component</span>
+        <h1>__TITLE__</h1>
+        <p class="lede">__DESCRIPTION__</p>
+        <div class="actions">
+          <a class="button button-primary" href="#install">Install __PKG_NAME__ {{ PROJECT_VERSION }}</a>
+          <a class="button" href="__DOCS_URL__">Read Diataxis Docs</a>
+          <a class="button" href="__GH_URL__">Source on GitHub</a>
+        </div>
+      </section>
+
+      <section class="section" id="principles">
+        <h2>Quality and Architecture</h2>
+        <ul class="grid">
+          <li class="card">
+            <h3>Nominal Type Discipline</h3>
+            <p>Verified under NominalRefactorAdvisor and zero-tolerance static AST guardrails with explicit declared contracts.</p>
+          </li>
+          <li class="card">
+            <h3>Wheel-Proven Integration</h3>
+            <p>Tested from built wheels outside the source checkout across Linux, macOS, and Windows with zero mock or stub slop.</p>
+          </li>
+          <li class="card">
+            <h3>Diataxis Documentation</h3>
+            <p>Tutorials, how-to guides, explanations, and code-derived reference tables audited with SHA-256 source authorities.</p>
+          </li>
+        </ul>
+      </section>
+
+      <section class="section" id="install">
+        <h2>Install</h2>
+        <pre><code>pip install __PKG_NAME__=={{ PROJECT_VERSION }}
+python -c "import __IMPORT_NAME__; print(__IMPORT_NAME__.__version__)"</code></pre>
+      </section>

@@ -9,21 +9,15 @@ on:
 
 permissions:
   contents: read
+  pages: write
+  id-token: write
 
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  guardrails:
-    uses: ./.github/workflows/guardrails.yml
+  quality:
+    uses: ./.github/workflows/quality-pipeline.yml
     with:
       ratchet_roots: "src tests"
-
-  matrix:
-    uses: ./.github/workflows/pytest-matrix.yml
-    with:
-      linux_python_versions: '["3.11", "3.12", "3.13", "3.14"]'
-      cross_os_python_version: "3.12"
-      install_extras: "dev"
-      pytest_args: "tests/ -q"
