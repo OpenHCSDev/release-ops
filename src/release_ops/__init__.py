@@ -1,5 +1,5 @@
-"""OpenHCSDev shared release, quality harness, Diataxis docs, and website operations."""
+"""OpenHCSDev shared release, quality harness, Diataxis docs, website, and Android operations."""
 
 from __future__ import annotations
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"

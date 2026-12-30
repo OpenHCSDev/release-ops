@@ -65,8 +65,8 @@ jobs:
           PYTHON_PATH: ${{ steps.setup-python.outputs.python-path }}
         run: |
           set -euo pipefail
-          effective_ref="${RELEASE_OPS_REF:-$WORKFLOW_SHA}"
-          if [[ "$GITHUB_REPOSITORY" == "OpenHCSDev/release-ops" && ( -z "$effective_ref" || "$effective_ref" == "$GITHUB_SHA" || "$RELEASE_OPS_REF" == "main" ) ]]; then
+          effective_ref="${RELEASE_OPS_REF:-${WORKFLOW_SHA:-main}}"
+          if [[ "$GITHUB_REPOSITORY" == "OpenHCSDev/release-ops" && ( -z "$RELEASE_OPS_REF" || "$RELEASE_OPS_REF" == "main" || "$effective_ref" == "$GITHUB_SHA" ) ]]; then
             ro_spec="."
           else
             ro_spec="git+https://github.com/OpenHCSDev/release-ops@${effective_ref}"

@@ -1,4 +1,4 @@
-"""Verify immutable GitHub Actions SHA pins, expression budgets, and release_ops_ref consistency."""
+"""Enforce immutable 40-char Action SHAs on third-party actions, @main on OpenHCSDev first-party workflows, and YAML expression budgets."""
 
 from __future__ import annotations
 
@@ -10,8 +10,9 @@ from release_ops.boundary import BoundaryMap
 USES_LINE = re.compile(r"^\s*(?:-\s*)?uses:\s*(?P<target>[^#\s]+)")
 IMMUTABLE_ACTION = re.compile(r"[^@\s]+@[0-9a-f]{40}")
 IMMUTABLE_CONTAINER = re.compile(r"docker://[^@\s]+@sha256:[0-9a-f]{64}")
+FIRST_PARTY_MAIN_ACTION = re.compile(r"OpenHCSDev/[^@\s]+@main")
 RELEASE_OPS_REUSABLE_WF = re.compile(
-    r"^OpenHCSDev/release-ops/\.github/workflows/[^@\s]+@(?P<sha>[0-9a-f]{40})$"
+    r"^OpenHCSDev/release-ops/\.github/workflows/[^@\s]+@(?P<ref>main|[0-9a-f]{40})$"
 )
 GITHUB_EXPRESSION_SOURCE_LIMIT = 21_000
 
@@ -36,6 +37,43 @@ def _check_steps_budget(
             )
 
 
+def _is_admitted_uses_target(target: str) -> bool:
+    if target.startswith("./"):
+        return True
+    return bool(
+        IMMUTABLE_ACTION.fullmatch(target)
+        or IMMUTABLE_CONTAINER.fullmatch(target)
+        or FIRST_PARTY_MAIN_ACTION.fullmatch(target)
+    )
+
+
+def _check_release_ops_ref_alignment(
+    rel_path: str,
+    job_name: str,
+    job: BoundaryMap,
+    errors: list[str],
+) -> None:
+    uses_target = job.optional_str("uses")
+    if not uses_target:
+        return
+    wf_matches = tuple(RELEASE_OPS_REUSABLE_WF.finditer(uses_target))
+    if not wf_matches:
+        return
+    expected_ref = wf_matches[0].group("ref")
+    raw_ref = job.submap_or_empty("with").optional_str("release_ops_ref").strip()
+    if expected_ref == "main":
+        if raw_ref and raw_ref != "main":
+            errors.append(
+                f"{rel_path}:{job_name}: release_ops_ref {raw_ref!r} must be 'main' (or omitted) when calling workflow @main"
+            )
+        return
+    actual_display = raw_ref if raw_ref else None
+    if raw_ref != expected_ref:
+        errors.append(
+            f"{rel_path}:{job_name}: release_ops_ref {actual_display!r} must match workflow SHA {expected_ref!r}"
+        )
+
+
 def check_repository_workflows(repo_root: Path) -> tuple[str, ...]:
     """Return all action-pinning, expression-length, or Dependabot ownership errors."""
     errors: list[str] = []
@@ -56,13 +94,8 @@ def check_repository_workflows(repo_root: Path) -> tuple[str, ...]:
             if match is None:
                 continue
             target = match.group("target").strip("'\"")
-            if target.startswith("./"):
-                continue
-            if IMMUTABLE_ACTION.fullmatch(target) is not None:
-                continue
-            if IMMUTABLE_CONTAINER.fullmatch(target) is not None:
-                continue
-            errors.append(f"{rel_path}:{line_number}: mutable action dependency {target}")
+            if not _is_admitted_uses_target(target):
+                errors.append(f"{rel_path}:{line_number}: mutable action dependency {target}")
 
         doc = BoundaryMap.from_yaml_optional(raw_text, context=rel_path)
         if doc is None:
@@ -75,20 +108,7 @@ def check_repository_workflows(repo_root: Path) -> tuple[str, ...]:
         jobs_block = doc.optional_map("jobs")
         if jobs_block is not None:
             for job_name, job in jobs_block.entries_as_maps():
-                uses_target = job.optional_str("uses")
-                wf_match = RELEASE_OPS_REUSABLE_WF.fullmatch(uses_target) if uses_target else None
-                if wf_match is not None:
-                    expected_sha = wf_match.group("sha")
-                    with_block = job.optional_map("with")
-                    actual_ref = (
-                        with_block.optional_str("release_ops_ref")
-                        if with_block is not None
-                        else ""
-                    ) or None
-                    if actual_ref != expected_sha:
-                        errors.append(
-                            f"{rel_path}:{job_name}: release_ops_ref {actual_ref!r} must match workflow SHA {expected_sha!r}"
-                        )
+                _check_release_ops_ref_alignment(rel_path, job_name, job, errors)
                 _check_steps_budget(
                     job.optional_map_tuple("steps"),
                     f"{rel_path}:{job_name}",

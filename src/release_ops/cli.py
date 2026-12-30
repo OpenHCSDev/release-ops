@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import dataclasses
 import json
 import os
 import subprocess
@@ -11,6 +10,17 @@ import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
+from release_ops.android import (
+    AndroidPackagingError,
+    assemble_android_app_folder,
+    build_android_apk,
+    compute_apk_closure,
+    discover_android_project_spec,
+    provision_android_toolchain,
+    run_full_bundle_check,
+    verify_apk_python_version,
+    verify_apk_qt_build_ids,
+)
 from release_ops.audit.action_pinning import check_repository_workflows
 from release_ops.audit.first_party_deps import (
     check_first_party_dependencies,
@@ -605,6 +615,127 @@ def _cmd_sign_wheel(args: argparse.Namespace) -> int:
     return 0
 
 
+def _resolve_runtime_python(raw_value: str) -> Path:
+    return Path(raw_value).resolve() if raw_value else Path(sys.executable).resolve()
+
+
+def _optional_path_tuple(raw_value: str) -> tuple[Path, ...]:
+    return (Path(raw_value).resolve(),) if raw_value else ()
+
+
+def _cmd_android_spec(args: argparse.Namespace) -> int:
+    try:
+        spec = discover_android_project_spec(args.root.resolve())
+    except (AndroidPackagingError, VersionAuthorityError) as exc:
+        print(f"Android spec error: {exc}", file=sys.stderr)
+        return 1
+    payload = {
+        "package_name": spec.identity.package_name,
+        "version": str(spec.identity.version),
+        "title": spec.title,
+        "package_slug": spec.package_slug,
+        "package_domain": spec.package_domain,
+        "java_package": spec.java_package,
+        "activity_fqcn": spec.activity_fqcn,
+        "entrypoint": spec.entrypoint.render(),
+        "enter_environment": spec.enter_environment.render(),
+        "load_targets": [t.render() for t in spec.load_targets],
+        "qt_modules": list(spec.qt_modules),
+    }
+    print(json.dumps(payload, indent=2))
+    return 0
+
+
+def _cmd_android_toolchain(args: argparse.Namespace) -> int:
+    try:
+        provision_android_toolchain(args.toolchain_dir.resolve())
+    except (AndroidPackagingError, subprocess.CalledProcessError) as exc:
+        print(f"Android toolchain provisioning failed: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _cmd_android_closure(args: argparse.Namespace) -> int:
+    try:
+        spec = discover_android_project_spec(args.root.resolve())
+        manifest = compute_apk_closure(
+            spec,
+            runtime_python=_resolve_runtime_python(args.runtime_python),
+            output_path=args.output.resolve(),
+        )
+    except (AndroidPackagingError, VersionAuthorityError) as exc:
+        print(f"Android closure error: {exc}", file=sys.stderr)
+        return 1
+    names = " ".join(entry.name for entry in manifest.packages)
+    print(f"{len(manifest.packages)} packages: {names}")
+    return 0
+
+
+def _cmd_android_assemble(args: argparse.Namespace) -> int:
+    try:
+        spec = discover_android_project_spec(args.root.resolve())
+        shipped = assemble_android_app_folder(
+            spec,
+            closure_path=args.closure.resolve(),
+            app_dir=args.app_dir.resolve(),
+            runtime_python=_resolve_runtime_python(args.runtime_python),
+            toolchain_dirs=_optional_path_tuple(args.toolchain_dir),
+            profile_paths=_optional_path_tuple(args.profile),
+        )
+    except (AndroidPackagingError, VersionAuthorityError) as exc:
+        print(f"Android assemble error: {exc}", file=sys.stderr)
+        return 1
+    print(f"Assembled {len(shipped)} packages into {args.app_dir.resolve()}")
+    return 0
+
+
+def _cmd_android_bundle_check(args: argparse.Namespace) -> int:
+    try:
+        spec, shipped, loaded = run_full_bundle_check(
+            args.root.resolve(),
+            runtime_python=_resolve_runtime_python(args.runtime_python),
+            app_dirs=_optional_path_tuple(args.app_dir),
+            profile_paths=_optional_path_tuple(args.profile),
+        )
+    except (AndroidPackagingError, VersionAuthorityError) as exc:
+        print(f"Android bundle-check failed:\n{exc}", file=sys.stderr)
+        return 1
+    print(
+        f"Android bundle-check passed for {spec.identity.package_name} "
+        f"({len(shipped)} shipped packages, {len(loaded)} loaded modules)"
+    )
+    return 0
+
+
+def _cmd_android_verify_apk(args: argparse.Namespace) -> int:
+    try:
+        verify_apk_python_version(args.apk.resolve(), args.python_version)
+        stamp = verify_apk_qt_build_ids(args.apk.resolve(), args.qt_dir.resolve())
+    except AndroidPackagingError as exc:
+        print(f"APK verification failed: {exc}", file=sys.stderr)
+        return 1
+    print(f"Verified {args.apk.name}: Python {args.python_version}, Qt ({stamp})")
+    return 0
+
+
+def _cmd_android_build(args: argparse.Namespace) -> int:
+    try:
+        spec = discover_android_project_spec(args.root.resolve())
+        apk_path = build_android_apk(
+            spec,
+            runtime_python=_resolve_runtime_python(args.runtime_python),
+            toolchain_dir=args.toolchain_dir.resolve(),
+            app_dir=args.app_dir.resolve(),
+            profile_paths=_optional_path_tuple(args.profile),
+        )
+    except (AndroidPackagingError, VersionAuthorityError, subprocess.CalledProcessError) as exc:
+        print(f"Android APK build failed:\n{exc}", file=sys.stderr)
+        return 1
+    print(apk_path)
+    return 0
+
+
+
 def _cmd_check_test_slop(args: argparse.Namespace) -> int:
     violations = scan_test_slop(
         args.root.resolve(),
@@ -641,7 +772,7 @@ def _cmd_smoke_installed(args: argparse.Namespace) -> int:
     except InstalledSmokeError as exc:
         print(f"Installed smoke failed: {exc}", file=sys.stderr)
         return 1
-    print(json.dumps(dataclasses.asdict(result), indent=2, sort_keys=True))
+    print(json.dumps(result.to_dict(), indent=2, sort_keys=True))
     return 0
 
 
@@ -656,13 +787,13 @@ def _cmd_validate_docs(args: argparse.Namespace) -> int:
         return 0
 
     repo_root = args.root.resolve()
-    target_str = str(args.doc_root.resolve()) if args.doc_root else ""
-    if target_str and not Path(target_str).exists():
-        print(f"Documentation target does not exist: {target_str}", file=sys.stderr)
+    target = args.doc_root.resolve() if args.doc_root is not None else None
+    if target is not None and not target.exists():
+        print(f"Documentation target does not exist: {target}", file=sys.stderr)
         return 2
     report = validate_repository_docs(
         repo_root,
-        target_str,
+        target,
         require_audit_override=args.require_audit,
         require_quadrants_override=args.require_quadrants,
     )
@@ -710,7 +841,6 @@ def _cmd_build_website(args: argparse.Namespace) -> int:
     if checked:
         print("Resolved local targets: " + ", ".join(checked))
     return 0
-
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -908,6 +1038,56 @@ def build_parser() -> argparse.ArgumentParser:
     p_oidc.add_argument("--repository-url", default=DEFAULT_PYPI_UPLOAD_URL)
     p_oidc.set_defaults(handler=_cmd_publish_oidc)
 
+    p_android = sub.add_parser(
+        "android",
+        help="pyproject.toml-driven Android Qt6 bundle verification and APK packaging.",
+    )
+    android_sub = p_android.add_subparsers(dest="android_cmd", required=True)
+
+    p_and_spec = android_sub.add_parser("spec", help="Inspect resolved Android specification from pyproject.toml.")
+    p_and_spec.add_argument("--root", type=Path, default=Path("."))
+    p_and_spec.set_defaults(handler=_cmd_android_spec)
+
+    p_and_tc = android_sub.add_parser("toolchain", help="Provision Android SDK, NDK, wheels, buildozer, and patched Qt6 Gui.")
+    p_and_tc.add_argument("--toolchain-dir", type=Path, required=True)
+    p_and_tc.set_defaults(handler=_cmd_android_toolchain)
+
+    p_and_cl = android_sub.add_parser("closure", help="Compute runtime Python package closure for the Android startup path.")
+    p_and_cl.add_argument("--root", type=Path, default=Path("."))
+    p_and_cl.add_argument("--runtime-python", default="")
+    p_and_cl.add_argument("--output", type=Path, required=True)
+    p_and_cl.set_defaults(handler=_cmd_android_closure)
+
+    p_and_asm = android_sub.add_parser("assemble", help="Assemble Android app directory, -O1 bytecode, keepalive AAR, and p4a recipes.")
+    p_and_asm.add_argument("--root", type=Path, default=Path("."))
+    p_and_asm.add_argument("--closure", type=Path, required=True)
+    p_and_asm.add_argument("--app-dir", type=Path, required=True)
+    p_and_asm.add_argument("--runtime-python", default="")
+    p_and_asm.add_argument("--toolchain-dir", default="")
+    p_and_asm.add_argument("--profile", default="")
+    p_and_asm.set_defaults(handler=_cmd_android_assemble)
+
+    p_and_chk = android_sub.add_parser("bundle-check", help="Run end-to-end closure, assembly, isolated -S -B -O1 import, and AST lazy-import BFS check.")
+    p_and_chk.add_argument("--root", type=Path, default=Path("."))
+    p_and_chk.add_argument("--app-dir", default="")
+    p_and_chk.add_argument("--runtime-python", default="")
+    p_and_chk.add_argument("--profile", default="")
+    p_and_chk.set_defaults(handler=_cmd_android_bundle_check)
+
+    p_and_ver = android_sub.add_parser("verify-apk", help="Verify embedded libpython version and patched Qt6 ELF GNU build IDs in an APK.")
+    p_and_ver.add_argument("--apk", type=Path, required=True)
+    p_and_ver.add_argument("--python-version", required=True)
+    p_and_ver.add_argument("--qt-dir", type=Path, required=True)
+    p_and_ver.set_defaults(handler=_cmd_android_verify_apk)
+
+    p_and_bld = android_sub.add_parser("build", help="Provision Qt6 libs, bundle-check, build arm64-v8a debug APK, and ELF-verify.")
+    p_and_bld.add_argument("--root", type=Path, default=Path("."))
+    p_and_bld.add_argument("--toolchain-dir", type=Path, required=True)
+    p_and_bld.add_argument("--app-dir", type=Path, required=True)
+    p_and_bld.add_argument("--runtime-python", default="")
+    p_and_bld.add_argument("--profile", default="")
+    p_and_bld.set_defaults(handler=_cmd_android_build)
+
     p_slop = sub.add_parser(
         "check-test-slop",
         help="Enforce AST test-slop rules (no unit subdirs, mocks, fakes, or runtime patching).",
@@ -961,12 +1141,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_site = sub.add_parser(
         "build-website",
-        help="Project tokens, validate links/anchors/gallery, and stage static GitHub Pages site.",
+        help="Project zero-copy templates and overrides, validate links and gallery, and stage site.",
     )
     p_site.add_argument("--root", type=Path, default=Path("."))
     p_site.add_argument("--output", type=Path, default=Path("_site"))
     p_site.set_defaults(handler=_cmd_build_website)
-
 
     return parser
 

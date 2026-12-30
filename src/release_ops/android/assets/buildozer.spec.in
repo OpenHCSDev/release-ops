@@ -1,0 +1,40 @@
+[app]
+title = ${title}
+package.name = ${package_name}
+package.domain = ${package_domain}
+source.dir = .
+source.exclude_dirs = ${exclude_dirs}
+source.exclude_patterns = ${exclude_files}
+source.include_exts = py,pyc,png,jpg,kv,atlas,qml,js,json,toml,css,md,sha256,txt,tcss,pem,ttf
+version = ${version}
+requirements = ${requirements}
+orientation = portrait
+fullscreen = 0
+android.archs = arm64-v8a
+android.allow_backup = True
+android.ndk_path = ${ndk}
+android.sdk_path = ${sdk}
+android.skip_update = True
+android.api = 35
+android.minapi = 28
+android.ndk_api = 28
+android.no-byte-compile-python = True
+p4a.bootstrap = qt
+p4a.local_recipes = ${recipes}
+p4a.branch = master
+p4a.commit = 58d21141f17c889bf8585f5665921d72028f8831
+android.permissions = android.permission.WRITE_EXTERNAL_STORAGE, android.permission.INTERNET
+android.add_jars = ${jars}
+android.add_libs_arm64_v8a = ${qt_libs}
+android.entrypoint = ${entrypoint_class}
+android.add_src = ${keepalive_src}/java
+android.add_aars = ${app}/keepalive.aar
+android.add_gradle_repositories = flatDir { dirs 'libs' }
+p4a.extra_args = --qt-libs=${qt_modules} --load-local-libs=plugins_platforms_qtforandroid --init-classes=
+icon.filename = ${icon}
+
+[buildozer]
+log_level = 2
+warn_on_root = 1
+build_dir = ${build_dir}
+bin_dir = ${app}

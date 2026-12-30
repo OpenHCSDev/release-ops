@@ -62,8 +62,8 @@ jobs:
           RELEASE_OPS_REF: ${{ inputs.release_ops_ref }}
           WORKFLOW_SHA: ${{ github.workflow_sha }}
         run: |
-          effective_ref="${RELEASE_OPS_REF:-$WORKFLOW_SHA}"
-          if [[ "$GITHUB_REPOSITORY" == "OpenHCSDev/release-ops" && ( -z "$effective_ref" || "$effective_ref" == "$GITHUB_SHA" || "$RELEASE_OPS_REF" == "main" ) ]]; then
+          effective_ref="${RELEASE_OPS_REF:-${WORKFLOW_SHA:-main}}"
+          if [[ "$GITHUB_REPOSITORY" == "OpenHCSDev/release-ops" && ( -z "$RELEASE_OPS_REF" || "$RELEASE_OPS_REF" == "main" || "$effective_ref" == "$GITHUB_SHA" ) ]]; then
             spec="."
           else
             spec="git+https://github.com/OpenHCSDev/release-ops@${effective_ref}"
@@ -101,7 +101,7 @@ jobs:
           fi
           release-ops check-test-slop --base "$base" --head "$HEAD"
 
-      - name: Run packaged agent-comms structural ratchet
+      - name: Run NominalRefactorAdvisor@main structural diff ratchet
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -117,11 +117,23 @@ jobs:
             fi
           fi
           read -r -a roots <<< "$RATCHET_ROOTS"
+          active_roots=()
           for root in "${roots[@]}"; do
             if [[ -e "$root" ]]; then
-              uvx --python 3.14                 --from git+https://github.com/OpenHCSDev/agent-comms@863fbf890117f9cc5092c64726a1f175fc77d588                 agent-comms-ratchet --root "$root" --base "$base" --head "$HEAD"
+              active_roots+=("$root")
             fi
           done
+          if [[ "${#active_roots[@]}" -gt 0 ]]; then
+            nra_src="$RUNNER_TEMP/nra-src"
+            nra_rt="$RUNNER_TEMP/nra-rt"
+            git clone --quiet --depth 1 --branch main https://github.com/OpenHCSDev/NominalRefactorAdvisor.git "$nra_src"
+            uvx --python 3.14 --from "$nra_src" nra install "$nra_src" \
+              --revision "$(git -C "$nra_src" rev-parse HEAD)" \
+              --python "$(command -v python)" \
+              --home "$nra_rt" --bin-dir "$nra_rt/bin" \
+              --cache-home "$nra_rt/cache"
+            "$nra_rt/bin/nra" "${active_roots[@]}" --no-economics --parse-workers 1 --analysis-workers 0 --diff-base "$base" --fail-on-new
+          fi
 
   nra-r1:
     runs-on: ubuntu-latest
@@ -149,13 +161,13 @@ jobs:
           R1_BUDGET_SECONDS: ${{ inputs.r1_budget_seconds }}
         run: |
           set -euo pipefail
-          effective_ref="${RELEASE_OPS_REF:-$WORKFLOW_SHA}"
-          if [[ "$GITHUB_REPOSITORY" == "OpenHCSDev/release-ops" && ( -z "$effective_ref" || "$effective_ref" == "$GITHUB_SHA" || "$RELEASE_OPS_REF" == "main" ) ]]; then
+          effective_ref="${RELEASE_OPS_REF:-${WORKFLOW_SHA:-main}}"
+          if [[ "$GITHUB_REPOSITORY" == "OpenHCSDev/release-ops" && ( -z "$RELEASE_OPS_REF" || "$RELEASE_OPS_REF" == "main" || "$effective_ref" == "$GITHUB_SHA" ) ]]; then
             spec="."
           else
             spec="git+https://github.com/OpenHCSDev/release-ops@${effective_ref}"
           fi
-          nra_spec="git+https://github.com/OpenHCSDev/NominalRefactorAdvisor@cb6942a75cf7857162a244611b76bfc284af59b3"
+          nra_spec="git+https://github.com/OpenHCSDev/NominalRefactorAdvisor@main"
           if [[ -d ".github/tests" ]]; then
             uv run --no-project --python 3.12               --with pytest --with pyyaml --with "$spec" --with "$nra_spec"               python -m pytest --noconftest -o addopts='' .github/tests -q
           fi

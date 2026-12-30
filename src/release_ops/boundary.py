@@ -171,6 +171,10 @@ class BoundaryMap:
             context=f"{self.context}.{key}",
         )
 
+    def submap_or_empty(self, key: str) -> BoundaryMap:
+        mapping = _as_raw_dict(self._data.get(key)) or {}
+        return BoundaryMap(mapping, context=f"{self.context}.{key}")
+
     def optional_map(self, key: str) -> BoundaryMap | None:
         if key not in self._data:
             return None

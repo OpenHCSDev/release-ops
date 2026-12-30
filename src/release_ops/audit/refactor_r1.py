@@ -1,6 +1,7 @@
-"""Changed-file R1 ratchet using NominalRefactorAdvisor declarations and certificates."""
-
 from __future__ import annotations
+
+import gc
+"""Changed-file R1 ratchet using NominalRefactorAdvisor declarations and certificates."""
 
 import argparse
 import json
@@ -223,8 +224,10 @@ def run_compact_nra_analysis(
         AnalysisPathScope,
         analyze_compact_roots_with_cache,
     )
-    from nominal_refactor_advisor.detectors import (
+    from nominal_refactor_advisor.detectors._record_checks import (
         RedundantTypeCheckDetector,
+    )
+    from nominal_refactor_advisor.detectors._semantic_descent import (
         UnmodeledRecordShapeDetector,
     )
 
@@ -246,7 +249,7 @@ def scan_counts(
     *,
     cache_root: Path,
 ) -> tuple[R1Count, ...]:
-    from nominal_refactor_advisor.detectors import RedundantTypeCheckDetector
+    from nominal_refactor_advisor.detectors._record_checks import RedundantTypeCheckDetector
     from nominal_refactor_advisor.semantic_descent import (
         PresentationProjectionKind,
         ResolvedDescentCertificate,
@@ -330,8 +333,7 @@ def compare_r1(
     if not SourceRevision(repo, resolved_head).surviving_paths(changed):
         return R1EmptyReportScope(resolved_base, resolved_head, changed)
 
-    from nominal_refactor_advisor.analysis import release_module_analysis_memory
-    from nominal_refactor_advisor.deadline import ScanDeadline, enforce_scan_deadline
+    from nominal_refactor_advisor.deadline import ScanDeadline, ScanDeadlineExceeded, enforce_scan_deadline
 
     scratch_root.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix="r1-", dir=scratch_root) as temporary:
@@ -339,20 +341,23 @@ def compare_r1(
         snapshot = work / "source"
         snapshot.mkdir()
         results: list[tuple[R1Count, ...]] = []
-        with enforce_scan_deadline(ScanDeadline.start(budget_seconds)):
-            for revision in (resolved_base, resolved_head):
-                StagedSourceRevision(repo, revision).materialize(snapshot, active_roots)
-                try:
-                    results.append(
-                        scan_counts(
-                            snapshot,
-                            active_roots,
-                            changed,
-                            cache_root=work / "nra",
+        try:
+            with enforce_scan_deadline(ScanDeadline.start(budget_seconds)):
+                for revision in (resolved_base, resolved_head):
+                    StagedSourceRevision(repo, revision).materialize(snapshot, active_roots)
+                    try:
+                        results.append(
+                            scan_counts(
+                                snapshot,
+                                active_roots,
+                                changed,
+                                cache_root=work / "nra",
+                            )
                         )
-                    )
-                finally:
-                    release_module_analysis_memory()
+                    finally:
+                        gc.collect()
+        except ScanDeadlineExceeded as exc:
+            raise TimeoutError(str(exc)) from exc
         return R1Comparison(resolved_base, resolved_head, changed, results[0], results[1])
 
 

@@ -1,10 +1,10 @@
-How-To: Wire Single-SHA Quality CI, Diataxis Docs, and Zero-Copy Websites
-=========================================================================
+How-To: Wire Unified Quality CI, Diataxis Docs, and Zero-Copy Websites
+======================================================================
 
-Call ``OpenHCSDev/release-ops/.github/workflows/quality-pipeline.yml`` at one immutable 40-character commit SHA in ``.github/workflows/ci.yml``. The pipeline reads ``github.workflow_sha`` automatically, so no duplicate ``release_ops_ref`` input is required.
+Call ``OpenHCSDev/release-ops/.github/workflows/quality-pipeline.yml@main`` in ``.github/workflows/ci.yml``. The pipeline resolves ``github.workflow_sha`` automatically at workflow start, so consumer repositories never duplicate per-job workflow calls or manual ``release_ops_ref`` pins.
 
-Configure ``pyproject.toml`` and Two-Line ``conf.py``
------------------------------------------------------
+Configure ``pyproject.toml`` and ``conf.py``
+--------------------------------------------
 
 Add ``[tool.release-ops.test-slop]``, ``[tool.release-ops.harness]``, ``[tool.release-ops.docs]``, and optional ``[tool.release-ops.website]`` overrides in ``pyproject.toml``. Standard CSS, partials, and legal pages project directly from ``release_ops.templates.website`` without checking copies into ``website/``. In ``docs/source/conf.py``, delegate metadata discovery to ``configure_sphinx``:
 

@@ -187,7 +187,7 @@ def setup(app: object) -> dict[str, object]:
     add_directive("openhcsdev-dataclass-fields", _DataclassFieldsDirective)
     add_directive("openhcsdev-family-members", _FamilyMembersDirective)
     return {
-        "version": "0.4.0",
+        "version": "0.5.0",
         "parallel_read_safe": True,
         "parallel_write_safe": True,
     }

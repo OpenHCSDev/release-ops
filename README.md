@@ -1,6 +1,6 @@
 # release-ops
 
-Single-owner typed release tooling, structural guardrails, installed-wheel integration harness, four-quadrant Diataxis documentation validator, static website builder, and zero-flag reusable GitHub Actions workflows for `OpenHCSDev` repositories.
+Single-owner typed release tooling, structural guardrails, installed-wheel integration harness, four-quadrant Diataxis documentation validator, zero-copy static website builder, Android Qt6 packaging, and zero-flag reusable GitHub Actions workflows for `OpenHCSDev` repositories.
 
 ## Capabilities
 
@@ -8,20 +8,17 @@ Single-owner typed release tooling, structural guardrails, installed-wheel integ
   - **Release & Dependency Authority**: `version show|bump|stage-candidate`, `readiness`, `verify-tag`, `cut`, `wait-pypi`, `check-floors`, `list-local-projects`, `pin-deps resolve|apply`, `sync-submodules plan|sync|release`, `publish-oidc`, `validate-wheel`, `sign-windows-wheel`, `resolve-baseline`
   - **Structural & AST Guardrails**: `check-no-typing-any`, `check-no-typing-any-ratchet`, `check-action-pins`, `check-first-party-deps`, `sync-first-party-deps`, `check-r1`, `check-test-slop`
   - **Installed-Wheel Integration & Smoke Harness**: `install-candidate`, `run-installed-tests`, `smoke-installed`
-  - **Diataxis Documentation & Introspection**: `validate-docs` (`--require-audit`, `--require-quadrants`, `--authority-digest`), plus Sphinx extension `release_ops.sphinx_ext` (`openhcsdev-dataclass-fields`, `openhcsdev-family-members`)
-  - **Unified Project Websites & Galleries**: `validate-gallery`, `build-website` (zero-copy template projection)
+  - **Diataxis Documentation & Introspection**: `validate-docs` (`--require-audit`, `--require-quadrants`, `--authority-digest`), plus Sphinx extension `release_ops.sphinx_ext` (`configure_sphinx`, `openhcsdev-dataclass-fields`, `openhcsdev-family-members`)
+  - **Zero-Copy Project Websites & Galleries**: `validate-gallery`, `build-website` (projects shared templates from `release_ops.templates.website` + `pyproject.toml` with optional file-level overrides under `website/`)
+  - **Android Qt6 Packaging**: `android spec|toolchain|closure|assemble|bundle-check|verify-apk|build`
 - **Composite Actions (`actions/*`)**:
   - `OpenHCSDev/release-ops/actions/verify-release-commit`
   - `OpenHCSDev/release-ops/actions/publish-pure-pypi`
   - `OpenHCSDev/release-ops/actions/publish-mcp-registry`
 - **Composable Reusable Workflows (`.github/workflows/*`)**:
-  - `guardrails.yml` & `ratchet.yml`: pinned `actionlint`, `typing.Any`/`cast` AST ban, action-pin check, unpinned latest-main `OpenHCSDev` dependency floor check, optional `check-test-slop`, `agent-comms-ratchet`, and NRA R1 scan
-  - `pr-checks.yml`: fast two-lane PR gate (`invariants-and-parity` + `smoke-installed` with evidence artifacts)
-  - `integration-harness.yml`: cross-OS (`ubuntu-latest`, `windows-latest`, `macos-15-intel`) and multi-Python (`3.11` to `3.14`) wheel-installed integration and coverage matrix
-  - `published-release-canary.yml`: scheduled cross-OS live-PyPI installation and `smoke-installed` canary
-  - `docs-sphinx.yml`: wheelhouse install, `validate-docs` Diataxis audit & AST snippet proof, optional quickstart smoke, and Sphinx `-E -W --keep-going`
-  - `website-pages.yml`: `build-website` token/link/gallery validation and GitHub Pages deployment
-  - `coverage-pages.yml`, `pytest-coverage-pages.yml`, `pytest-matrix.yml`, `publish-msix-store.yml`
+  - `quality-pipeline.yml`: unified `@main` CI pipeline combining `structural-ratchet`, `nra-r1`, multi-OS/multi-Python wheel-installed integration tests, `smoke-installed`, four-quadrant Diataxis `validate-docs` + Sphinx `-E -W --keep-going`, and zero-copy `build-website` + GitHub Pages deploy
+  - `guardrails.yml` & `ratchet.yml`: pinned `actionlint`, `typing.Any`/`cast` AST ban, action-pin check, unpinned latest-main `OpenHCSDev` dependency floor check, optional `check-test-slop`, `NominalRefactorAdvisor@main` diff ratchet, and NRA R1 scan
+  - `pr-checks.yml`, `integration-harness.yml`, `published-release-canary.yml`, `docs-sphinx.yml`, `website-pages.yml`, `android-apk.yml`, `coverage-pages.yml`, `pytest-coverage-pages.yml`, `pytest-matrix.yml`, `publish-msix-store.yml`
 
 ## Quick Verification
 
