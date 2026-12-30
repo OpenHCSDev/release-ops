@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import sys
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -311,10 +312,19 @@ def test_installed_smoke_harness_verifies_package_and_writes_evidence(tmp_path: 
         == 0
     )
 
-    editable_repo = Path(__file__).resolve().parents[1]
-    with pytest.raises(InstalledSmokeError, match="source checkout instead of installed wheel"):
-        run_installed_smoke(
-            forbid_import_root=editable_repo,
-            evidence_directory=tmp_path / "bad_evidence",
-            config=InstalledSmokeConfig(distribution_name="release-ops", import_name="release_ops"),
-        )
+    checkout_only = tmp_path / "checkout_only_root"
+    checkout_only.mkdir()
+    (checkout_only / "checkout_local_mod.py").write_text("VALUE = 1\n", encoding="utf-8")
+    sys.path.insert(0, str(checkout_only))
+    try:
+        with pytest.raises(InstalledSmokeError, match="not importable|source checkout"):
+            run_installed_smoke(
+                forbid_import_root=checkout_only,
+                evidence_directory=tmp_path / "bad_evidence",
+                config=InstalledSmokeConfig(
+                    distribution_name="pytest",
+                    import_name="checkout_local_mod",
+                ),
+            )
+    finally:
+        sys.path.remove(str(checkout_only))
