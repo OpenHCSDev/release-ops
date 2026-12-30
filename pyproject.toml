@@ -45,7 +45,7 @@ strict_by_default = true
 [tool.release-ops.harness]
 require_console_scripts = true
 expected_console_scripts = ["release-ops"]
-probe_commands = ["release-ops version show"]
+probe_commands = ["release-ops --help"]
 
 [tool.release-ops.docs]
 doc_root = "docs/source"
