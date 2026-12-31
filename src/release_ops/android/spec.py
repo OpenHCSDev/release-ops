@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -21,6 +22,98 @@ DEFAULT_FORBIDDEN_UI_PREFIXES: tuple[str, ...] = (
 )
 DEFAULT_SHARED_KNOWN_LAZY: tuple[tuple[str, str], ...] = (
     (
+        "python_introspect.nominal.field_codec -> pydantic",
+        "pydantic. Optional Pydantic JsonValue check; nominal FieldCodec uses stdlib types",
+    ),
+    (
+        "arraybridge.array_geometry -> numpy",
+        "numpy. Server/compute array geometry; thin clients decode QImage frames directly",
+    ),
+    (
+        "arraybridge.decorators -> numpy",
+        "numpy. DtypeConversion.numpy_dtype; config forms use enum symbols only",
+    ),
+    (
+        "arraybridge.libraries -> numpy",
+        "numpy. Server ArrayLibrary execution backend",
+    ),
+    (
+        "arraypipe.payload.runtime_array_values -> numpy",
+        "numpy. Server array value arithmetic; thin clients inspect config types only",
+    ),
+    (
+        "arraypipe.payload.runtime_plane_projection -> numpy",
+        "numpy. Server plane array stacking; thin clients inspect config types only",
+    ),
+    (
+        "formbridge.runtime_platform -> psutil",
+        "psutil. Desktop local process inspection; mobile clients connect remotely",
+    ),
+    (
+        "polystore.base -> numpy",
+        "numpy. Server storage array read/write backend",
+    ),
+    (
+        "polystore.config -> numcodecs",
+        "numcodecs. Server Zarr v2 codec instantiation",
+    ),
+    (
+        "polystore.config -> numcodecs.zarr3",
+        "numcodecs.zarr3. Server Zarr v3 LZ4 codec instantiation",
+    ),
+    (
+        "polystore.config -> ome_zarr.format",
+        "ome_zarr. Server OME-Zarr format writer",
+    ),
+    (
+        "polystore.config -> zarr.codecs",
+        "zarr. Server Zarr v3 codec instantiation",
+    ),
+    (
+        "portalocker.portalocker -> pywintypes",
+        "pywin32. Windows-only file locking branch inside portalocker",
+    ),
+    (
+        "portalocker.portalocker -> win32con",
+        "pywin32. Windows-only file locking branch inside portalocker",
+    ),
+    (
+        "portalocker.portalocker -> win32file",
+        "pywin32. Windows-only file locking branch inside portalocker",
+    ),
+    (
+        "portalocker.portalocker -> winerror",
+        "pywin32. Windows-only file locking branch inside portalocker",
+    ),
+    (
+        "zmqruntime.messages -> psutil",
+        "psutil. Local ZMQ worker process liveness",
+    ),
+    (
+        "zmqruntime.messages -> zmq",
+        "pyzmq. Local ZMQ IPC/TCP transport; thin clients use stdlib RelayConnection",
+    ),
+    (
+        "zmqruntime.timeouts -> zmq",
+        "pyzmq. Local ZMQ socket option setter",
+    ),
+    (
+        "zmqruntime.transport -> zmq",
+        "pyzmq. Local ZMQ transport; thin clients use stdlib RelayConnection",
+    ),
+    (
+        "zmqruntime.transport_modes -> psutil",
+        "psutil. Local ZMQ IPC peer inspection",
+    ),
+    (
+        "zmqruntime.transport_modes -> zmq",
+        "pyzmq. Local ZMQ transport mode probe",
+    ),
+    (
+        "zmqruntime.viewer_protocol -> zmq",
+        "pyzmq. Local ZMQ viewer server; thin clients stream over ObservationService",
+    ),
+    (
         "objectstate.object_state_registry -> dill",
         "dill. Qt: optional ObjectState history serialization",
     ),
@@ -31,6 +124,34 @@ DEFAULT_SHARED_KNOWN_LAZY: tuple[tuple[str, str], ...] = (
     (
         "psygnal._async -> trio",
         "trio. Qt: optional TrioBackend; Qt uses qasync/asyncio",
+    ),
+    (
+        "pyqt_reactive.protocols.widget_adapters -> pyqt_reactive.forms.widget_strategies",
+        "magicgui. Qt: optional magicgui widget adapter; DeclaredForms use PySide6 directly",
+    ),
+    (
+        "zmqruntime.remote_access.dispatch -> aiohttp",
+        "aiohttp. Server-only HTTP handler registration; thin clients use stdlib RelayConnection",
+    ),
+    (
+        "zmqruntime.remote_access.observation_wire -> aiohttp",
+        "aiohttp. Server-only WebSocket handler; thin clients use stdlib RelayConnection",
+    ),
+    (
+        "zmqruntime.remote_access.profiles -> aiohttp",
+        "aiohttp. Server-only connector resolver; thin clients use stdlib socket/ssl",
+    ),
+    (
+        "zmqruntime.remote_access.profiles -> aiohttp.abc",
+        "aiohttp.abc. Server-only connector resolver; thin clients use stdlib socket/ssl",
+    ),
+    (
+        "zmqruntime.transfer -> arraybridge.wire_frame",
+        "arraybridge.wire_frame. Frame encoder/decoder loaded on frame arrival",
+    ),
+    (
+        "zmqruntime.transfer -> numpy",
+        "numpy. LocalSharedMemoryPayload numpy view; remote thin clients decode QImage directly",
     ),
 )
 ANDROID_ABSENT_C_EXTENSIONS: tuple[str, ...] = (
@@ -91,6 +212,69 @@ class CallableTarget:
         return f"{self.module}:{self.attribute}"
 
 
+
+DEFAULT_FORMGEN_ENTRYPOINT = CallableTarget("pyqt_reactive.remote_studio", "run_remote_formgen_apk")
+
+
+class AndroidLaunchMode(ABC):
+    """Nominal APK launch contract avoiding per-app wrapper modules for FormGen studios."""
+
+    @abstractmethod
+    def synthesize_main_py(self, enter_environment: CallableTarget, title: str) -> str:
+        """Render the APK's ``main.py`` bootstrap script."""
+
+    @abstractmethod
+    def extra_load_targets(self) -> tuple[CallableTarget, ...]:
+        """Additional cold-start targets to validate during closure and bundle checks."""
+
+
+@dataclass(frozen=True, slots=True)
+class CustomEntrypointLaunch(AndroidLaunchMode):
+    """Custom zero-argument ``module:callable`` APK entrypoint (e.g. Toad)."""
+
+    entrypoint: CallableTarget
+
+    def synthesize_main_py(self, enter_environment: CallableTarget, title: str) -> str:
+        del title
+        return (
+            '"""Synthesized Android APK entry point generated by release-ops from pyproject.toml."""\n\n'
+            f"from {enter_environment.module} import {enter_environment.attribute} as _enter_apk_environment\n\n"
+            "_enter_apk_environment()\n\n"
+            f"from {self.entrypoint.module} import {self.entrypoint.attribute} as _run_apk_main\n\n"
+            "_run_apk_main()\n"
+        )
+
+    def extra_load_targets(self) -> tuple[CallableTarget, ...]:
+        return ()
+
+
+@dataclass(frozen=True, slots=True)
+class DeclaredFormGenLaunch(AndroidLaunchMode):
+    """Zero-boilerplate FormGen thin-client APK launch driven directly from ``pyproject.toml``."""
+
+    config_target: CallableTarget
+    service_namespace: str
+
+    def synthesize_main_py(self, enter_environment: CallableTarget, title: str) -> str:
+        return (
+            '"""Synthesized FormGen Android APK entry point generated by release-ops from pyproject.toml."""\n\n'
+            f"from {enter_environment.module} import {enter_environment.attribute} as _enter_apk_environment\n\n"
+            "_enter_apk_environment()\n\n"
+            f"from {self.config_target.module} import {self.config_target.attribute} as _ConfigType\n"
+            "from pyqt_reactive.remote_studio import run_remote_formgen_apk\n"
+            "from zmqruntime.remote_access import ServiceNamespace\n\n"
+            "run_remote_formgen_apk(\n"
+            "    _ConfigType,\n"
+            "    _ConfigType,\n"
+            f"    app_title={title!r},\n"
+            f"    service_namespace=ServiceNamespace({self.service_namespace!r}),\n"
+            ")\n"
+        )
+
+    def extra_load_targets(self) -> tuple[CallableTarget, ...]:
+        return (self.config_target,)
+
+
 @dataclass(frozen=True, slots=True)
 class AndroidProjectSpec:
     """Resolved Android packaging specification derived directly from ``pyproject.toml``."""
@@ -109,6 +293,7 @@ class AndroidProjectSpec:
     known_lazy_imports: tuple[tuple[str, str], ...]
     strict_known_lazy: bool
     notification_title: str
+    launch_mode: AndroidLaunchMode = CustomEntrypointLaunch(DEFAULT_FORMGEN_ENTRYPOINT)
 
     @property
     def java_package(self) -> str:
@@ -215,12 +400,33 @@ def discover_android_project_spec(repo_root: Path) -> AndroidProjectSpec:
             f"must match {PACKAGE_DOMAIN_RE.pattern}."
         )
 
+    raw_formgen = android_map.optional_str("formgen_config").strip()
     raw_entry = android_map.optional_str("entrypoint").strip()
-    entrypoint = (
-        CallableTarget.parse(raw_entry, context=f"{pyproject_path}:tool.release-ops.android.entrypoint")
-        if raw_entry
-        else _discover_script_entrypoint(project_map, pyproject_path)
-    )
+    if raw_formgen:
+        cfg_target = CallableTarget.parse(
+            raw_formgen,
+            context=f"{pyproject_path}:tool.release-ops.android.formgen_config",
+        )
+        svc_ns = (
+            android_map.optional_str("service_namespace", default=package_slug).strip()
+            or package_slug
+        )
+        entrypoint = (
+            CallableTarget.parse(raw_entry, context=f"{pyproject_path}:tool.release-ops.android.entrypoint")
+            if raw_entry
+            else DEFAULT_FORMGEN_ENTRYPOINT
+        )
+        launch_mode: AndroidLaunchMode = DeclaredFormGenLaunch(
+            config_target=cfg_target,
+            service_namespace=svc_ns,
+        )
+    else:
+        entrypoint = (
+            CallableTarget.parse(raw_entry, context=f"{pyproject_path}:tool.release-ops.android.entrypoint")
+            if raw_entry
+            else _discover_script_entrypoint(project_map, pyproject_path)
+        )
+        launch_mode = CustomEntrypointLaunch(entrypoint=entrypoint)
 
     raw_enter = android_map.optional_str("enter_callable", default=DEFAULT_ENTER_CALLABLE).strip() or DEFAULT_ENTER_CALLABLE
     enter_environment = CallableTarget.parse(
@@ -255,12 +461,17 @@ def discover_android_project_spec(repo_root: Path) -> AndroidProjectSpec:
         )
     )
 
-    strict_known_lazy = android_map.has("known_lazy")
-    known_pairs = (
-        tuple(sorted(android_map.submap_or_empty("known_lazy").to_str_dict().items()))
-        if strict_known_lazy
-        else DEFAULT_SHARED_KNOWN_LAZY
-    )
+    app_lazy = android_map.submap_or_empty("known_lazy").to_str_dict()
+    if raw_formgen:
+        strict_known_lazy = False
+        known_pairs = tuple(sorted({**dict(DEFAULT_SHARED_KNOWN_LAZY), **app_lazy}.items()))
+    else:
+        strict_known_lazy = android_map.has("known_lazy")
+        known_pairs = (
+            tuple(sorted(app_lazy.items()))
+            if strict_known_lazy
+            else DEFAULT_SHARED_KNOWN_LAZY
+        )
 
     default_notif = f"{title} connected"
     notification_title = android_map.optional_str("notification_title", default=default_notif).strip() or default_notif
@@ -272,7 +483,7 @@ def discover_android_project_spec(repo_root: Path) -> AndroidProjectSpec:
         package_domain=package_domain,
         entrypoint=entrypoint,
         enter_environment=enter_environment,
-        load_targets=load_targets,
+        load_targets=(*launch_mode.extra_load_targets(), *load_targets),
         qt_modules=qt_modules,
         extra_recipes=extra_recipes,
         acquire_families=acquire_families,
@@ -280,4 +491,5 @@ def discover_android_project_spec(repo_root: Path) -> AndroidProjectSpec:
         known_lazy_imports=known_pairs,
         strict_known_lazy=strict_known_lazy,
         notification_title=notification_title,
+        launch_mode=launch_mode,
     )

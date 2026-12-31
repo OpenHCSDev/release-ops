@@ -618,7 +618,7 @@ def _cmd_sign_wheel(args: argparse.Namespace) -> int:
 
 
 def _resolve_runtime_python(raw_value: str) -> Path:
-    return Path(raw_value).resolve() if raw_value else Path(sys.executable).resolve()
+    return Path(raw_value).absolute() if raw_value else Path(sys.executable).absolute()
 
 
 def _optional_path_tuple(raw_value: str) -> tuple[Path, ...]:

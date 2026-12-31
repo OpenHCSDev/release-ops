@@ -9,7 +9,11 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from release_ops.android.recipe_built import probe_script_path
-from release_ops.android.spec import ANDROID_ABSENT_C_EXTENSIONS, AndroidPackagingError, AndroidProjectSpec
+from release_ops.android.spec import (
+    ANDROID_ABSENT_C_EXTENSIONS,
+    AndroidPackagingError,
+    AndroidProjectSpec,
+)
 from release_ops.boundary import BoundaryDecodeError, BoundaryMap
 
 
@@ -59,7 +63,7 @@ def compute_apk_closure(
     output_path: Path,
 ) -> ClosureManifest:
     """Execute ``spec``'s startup & DeclaredFamily discovery in an isolated temp environment."""
-    resolved_python = runtime_python.resolve()
+    resolved_python = runtime_python.absolute()
     if not resolved_python.is_file():
         raise AndroidPackagingError(f"Runtime Python executable not found: {resolved_python}")
 

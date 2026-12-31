@@ -6,6 +6,7 @@ import argparse
 import compileall
 import importlib
 import importlib.abc
+import importlib.machinery
 import importlib.metadata
 import json
 import platform
@@ -19,10 +20,25 @@ from pathlib import Path
 from types import ModuleType
 
 
+def _spec_file_origin(spec: importlib.machinery.ModuleSpec) -> str:
+    if spec.has_location:
+        return spec.origin or ""
+    return ""
+
+
+def _module_origin(module: ModuleType) -> str:
+    spec = module.__spec__
+    if spec:
+        return _spec_file_origin(spec)
+    return ""
+
+
 def _invoke_callable_spec(spec: str) -> object:
     mod_name, _sep, attr_name = spec.partition(":")
     mod = importlib.import_module(mod_name)
-    fn = vars(mod).get(attr_name)
+    fn = attrgetter(attr_name)(mod)
+    if isinstance(fn, type):
+        return fn
     if not callable(fn):
         raise SystemExit(f"Target {spec!r} is not callable")
     return fn()
@@ -112,7 +128,7 @@ class _AbsentModuleRoot(_ModuleRootResolution):
 
 
 def _resolve_module_root(root_module: ModuleType) -> _ModuleRootResolution:
-    root_file = root_module.__file__ or ""
+    root_file = _module_origin(root_module)
     if root_file:
         return _PresentModuleRoot(Path(root_file).resolve())
     spec_obj = root_module.__spec__
@@ -129,9 +145,8 @@ def _run_closure_probe(args: argparse.Namespace) -> int:
 
     stdlib = Path(sysconfig.get_paths().get("stdlib", "")).resolve()
     _install_absent_extension_blocker(args.blocked)
-    _invoke_callable_spec(args.enter)
-
     before = set(sys.modules)
+    _invoke_callable_spec(args.enter)
     entry_mod_name = args.entrypoint.partition(":")[0]
     enter_top = args.enter.partition(":")[0].split(".")[0]
     entry_top = entry_mod_name.split(".")[0]
@@ -162,7 +177,7 @@ def _run_closure_probe(args: argparse.Namespace) -> int:
         if module is sys.modules.get("__main__"):
             made_at_runtime.append(top)
             continue
-        origin = module.__file__ or ""
+        origin = _module_origin(module)
         if not origin:
             continue
         path = Path(origin).resolve()
@@ -209,7 +224,7 @@ def _run_metadata_probe(args: argparse.Namespace) -> int:
         import PySide6  # type: ignore[import-not-found]
 
         pyside_ver = str(PySide6.__version__)
-        pyside_file = PySide6.__file__ or ""
+        pyside_file = _module_origin(PySide6)
         if pyside_file:
             icon_candidate = (
                 Path(pyside_file).resolve().parent

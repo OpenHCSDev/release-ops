@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from contextlib import contextmanager
 import os
 import subprocess
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 from release_ops.android.apk_verify import (
@@ -54,7 +54,7 @@ def build_android_apk(
     profile_paths: tuple[Path, ...] = (),
 ) -> Path:
     """Assemble, bundle-check, run buildozer android debug, and ELF-verify the resulting APK."""
-    resolved_runtime = runtime_python.resolve()
+    resolved_runtime = runtime_python.absolute()
     resolved_toolchain = toolchain_dir.resolve()
     resolved_app = app_dir.resolve()
     resolved_app.mkdir(parents=True, exist_ok=True)
