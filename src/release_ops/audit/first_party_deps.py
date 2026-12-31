@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import re
 import tomllib
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping
@@ -14,7 +13,7 @@ from urllib.error import HTTPError
 from urllib.parse import quote, urlparse
 from urllib.request import Request, urlopen
 
-from packaging.requirements import InvalidRequirement, Requirement
+from packaging.requirements import Requirement
 from packaging.utils import NormalizedName, canonicalize_name
 from packaging.version import InvalidVersion, Version
 
@@ -35,10 +34,6 @@ PUBLISHED_REPO_INPUT_PREFIXES: tuple[str, ...] = (
     "openhcs/",
     "openhcs_desktop_contract/",
 )
-QUOTED_REQUIREMENT_LITERAL_RE = re.compile(
-    r"""(?P<quote>["'])(?P<value>[^"\\\n]+)(?P=quote)"""
-)
-
 FIRST_PARTY_REPOSITORIES: Mapping[NormalizedName, str] = MappingProxyType(
     {
         canonicalize_name("arraybridge"): "OpenHCSDev/ArrayBridge",
@@ -157,7 +152,13 @@ class DeclaredFirstPartyRequirement:
         """Format this requirement as an open ``>=target_version`` lower bound."""
         req = self.requirement
         extras = f"[{','.join(sorted(req.extras))}]" if req.extras else ""
-        marker = f"; {req.marker}" if req.marker else ""
+        if ";" in self.raw:
+            raw_marker = self.raw.split(";", 1)[1].strip().replace('"', "'")
+            marker = f"; {raw_marker}"
+        elif req.marker is not None:
+            marker = "; " + str(req.marker).replace('"', "'")
+        else:
+            marker = ""
         return f"{req.name}{extras}>={target_version}{marker}"
 
     def specifier_verdict(self) -> SpecifierFloorVerdict:
@@ -524,18 +525,9 @@ def sync_first_party_dependencies(
     updated_text = original_text
     changes: list[str] = []
 
-    for match in QUOTED_REQUIREMENT_LITERAL_RE.finditer(original_text):
-        candidate_literal = match.group("value")
-        try:
-            parsed = Requirement(candidate_literal)
-        except InvalidRequirement:
-            continue
-        pkg_key = canonicalize_name(parsed.name)
-        if pkg_key not in target_versions:
-            continue
-        rewritten = DeclaredFirstPartyRequirement("pyproject.toml", candidate_literal).format_open_floor(
-            target_versions[pkg_key]
-        )
+    for req in declared_reqs:
+        candidate_literal = req.raw
+        rewritten = req.format_open_floor(target_versions[req.canonical_name])
         if rewritten != candidate_literal and (
             f'"{candidate_literal}"' in updated_text or f"'{candidate_literal}'" in updated_text
         ):
