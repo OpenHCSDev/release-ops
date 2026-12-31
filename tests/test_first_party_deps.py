@@ -1,4 +1,4 @@
-"""Unit tests for OpenHCSDev unpinned latest-main first-party dependency enforcement."""
+"""Unit tests for OpenHCSDev zero-manual-pin enforcement, CI live-main overrides, and ephemeral release floor stamping."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import json
 from collections.abc import Mapping
 from pathlib import Path
 from urllib.error import HTTPError
+from zipfile import ZipFile
 
 import pytest
 from packaging.utils import NormalizedName, canonicalize_name
@@ -16,191 +17,191 @@ from release_ops.audit.first_party_deps import (
     DriftedUpstreamMainStatus,
     SyncedUpstreamFirstPartyStatus,
     UpstreamFirstPartyStatus,
+    build_release_distributions,
     check_first_party_dependencies,
+    first_party_main_override_lines,
     probe_upstream_first_party_status,
-    sync_first_party_dependencies,
+    stamp_first_party_release_floors,
+    unpin_first_party_dependencies,
 )
 
 DEMO_REPOS: Mapping[NormalizedName, str] = {
     canonicalize_name("arraybridge"): "OpenHCSDev/ArrayBridge",
+    canonicalize_name("arraypipe"): "OpenHCSDev/arraypipe",
     canonicalize_name("zmqruntime"): "OpenHCSDev/ZMQRuntime",
     canonicalize_name("pyqt-reactive"): "OpenHCSDev/PyQT-reactive",
 }
 
 
-def test_check_first_party_dependencies_rejects_caps_exact_pins_bare_and_stale_floors(
+def test_check_first_party_dependencies_forbids_manual_version_and_uv_rev_pins(
     tmp_path: Path,
 ) -> None:
     pyproject = tmp_path / "pyproject.toml"
     pyproject.write_text(
-        '[project]\nname = "polystore"\nversion = "0.7.0"\n'
+        '[project]\nname = "polystore"\nversion = "0.7.1"\n'
         'dependencies = [\n'
         '    "numpy>=1.26.0",\n'
-        '    "arraybridge>=0.5.3,<0.6",\n'
-        '    "zmqruntime==0.6.10",\n'
+        '    "arraybridge>=0.5.5",\n'
+        '    "zmqruntime==0.8.2",\n'
         ']\n\n'
         '[project.optional-dependencies]\n'
-        'qt = ["pyqt-reactive"]\n',
+        'qt = ["pyqt-reactive"]\n\n'
+        '[tool.uv.sources]\n'
+        'arraypipe = { git = "https://github.com/OpenHCSDev/arraypipe", rev = "deadbeef" }\n',
         encoding="utf-8",
     )
+
+    errors = check_first_party_dependencies(pyproject, repositories=DEMO_REPOS)
+    assert len(errors) == 4
+    assert any("arraybridge>=0.5.5" in e and "manually specifies version" in e for e in errors)
+    assert any("zmqruntime==0.8.2" in e and "manually specifies version" in e for e in errors)
+    assert any("rev='deadbeef' pin is forbidden" in e for e in errors)
+    assert any("must specify branch = 'main'" in e for e in errors)
+
+
+def test_unpin_first_party_dependencies_preserves_extras_and_markers(tmp_path: Path) -> None:
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text(
+        '[project]\nname = "openhcs"\nversion = "0.4.0"\n'
+        'dependencies = [\n'
+        '    "numpy>=1.26.0",\n'
+        '    "arraypipe[mcp,qt]>=0.52.1",\n'
+        "    \"pyqt-reactive>=0.12.2; sys_platform != 'win32'\",\n"
+        ']\n',
+        encoding="utf-8",
+    )
+
+    changes = unpin_first_party_dependencies(pyproject, repositories=DEMO_REPOS)
+    assert len(changes) == 2
+    assert check_first_party_dependencies(pyproject, repositories=DEMO_REPOS) == ()
+    content = pyproject.read_text(encoding="utf-8")
+    assert '"numpy>=1.26.0"' in content
+    assert '"arraypipe[mcp,qt]"' in content
+    assert "pyqt-reactive; sys_platform != 'win32'" in content
+
+
+def test_first_party_main_override_lines_preserves_extras_and_excludes_self(tmp_path: Path) -> None:
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text(
+        '[project]\nname = "arraybridge"\nversion = "0.5.5"\n'
+        'dependencies = ["arraypipe[mcp,qt]", "zmqruntime"]\n',
+        encoding="utf-8",
+    )
+    lines = first_party_main_override_lines(pyproject, repositories=DEMO_REPOS)
+    assert not any(line.startswith("arraybridge ") for line in lines)
+    assert "arraypipe[mcp,qt] @ git+https://github.com/OpenHCSDev/arraypipe.git@main" in lines
+    assert "zmqruntime @ git+https://github.com/OpenHCSDev/ZMQRuntime.git@main" in lines
+
+
+def test_build_release_distributions_stamps_wheel_metadata_and_restores_git_pyproject(
+    tmp_path: Path,
+) -> None:
+    pyproject = tmp_path / "pyproject.toml"
+    original = (
+        '[project]\nname = "polystore"\nversion = "0.7.2"\n'
+        'dependencies = [\n'
+        '    "numpy>=1.26.0",\n'
+        '    "arraybridge",\n'
+        '    "arraypipe[mcp]",\n'
+        ']\n'
+    )
+    pyproject.write_text(original, encoding="utf-8")
+
     versions = {
-        canonicalize_name("arraybridge"): Version("0.5.4"),
-        canonicalize_name("zmqruntime"): Version("0.7.0"),
-        canonicalize_name("pyqt-reactive"): Version("0.11.0"),
+        canonicalize_name("arraybridge"): Version("0.5.5"),
+        canonicalize_name("arraypipe"): Version("0.52.1"),
     }
 
     def _synced_probe(pkg: NormalizedName, repo: str) -> UpstreamFirstPartyStatus:
         return SyncedUpstreamFirstPartyStatus(versions[pkg], repo)
 
-    errors = check_first_party_dependencies(
-        pyproject,
+    seen_during_build: list[str] = []
+
+    def _fake_builder(src_root: Path, out_dir: Path) -> None:
+        in_build_toml = (src_root / "pyproject.toml").read_text(encoding="utf-8")
+        seen_during_build.append(in_build_toml)
+        whl = out_dir / "polystore-0.7.2-py3-none-any.whl"
+        with ZipFile(whl, "w") as zf:
+            zf.writestr(
+                "polystore-0.7.2.dist-info/METADATA",
+                "Metadata-Version: 2.1\nName: polystore\nVersion: 0.7.2\n"
+                "Requires-Dist: numpy>=1.26.0\n"
+                "Requires-Dist: arraybridge>=0.5.5\n"
+                "Requires-Dist: arraypipe[mcp]>=0.52.1\n",
+            )
+
+    stamped = build_release_distributions(
+        tmp_path,
         repositories=DEMO_REPOS,
         upstream_probe=_synced_probe,
+        builder=_fake_builder,
     )
-    assert len(errors) == 3
-    assert any("manually pins or caps OpenHCSDev package arraybridge (<0.6)" in err for err in errors)
-    assert any("manually pins or caps OpenHCSDev package zmqruntime (==0.6.10)" in err for err in errors)
-    assert any("omits a version floor for OpenHCSDev package pyqt-reactive" in err for err in errors)
-
-    changes = sync_first_party_dependencies(
-        pyproject,
-        repositories=DEMO_REPOS,
-        upstream_probe=_synced_probe,
-    )
-    assert len(changes) == 3
-    assert (
-        check_first_party_dependencies(
-            pyproject,
-            repositories=DEMO_REPOS,
-            upstream_probe=_synced_probe,
-        )
-        == ()
-    )
-    rewritten_text = pyproject.read_text(encoding="utf-8")
-    assert '"arraybridge>=0.5.4"' in rewritten_text
-    assert '"zmqruntime>=0.7.0"' in rewritten_text
-    assert '"pyqt-reactive>=0.11.0"' in rewritten_text
+    assert stamped == ("arraybridge -> arraybridge>=0.5.5", "arraypipe[mcp] -> arraypipe[mcp]>=0.52.1")
+    assert '"arraybridge>=0.5.5"' in seen_during_build[0]
+    assert '"arraypipe[mcp]>=0.52.1"' in seen_during_build[0]
+    # pyproject.toml on disk MUST be restored byte-for-byte to bare unpinned form
+    assert pyproject.read_text(encoding="utf-8") == original
 
 
-def test_check_and_sync_reject_unreleased_upstream_main_commits(tmp_path: Path) -> None:
+def test_build_release_distributions_refuses_drifted_upstream_without_release_token(
+    tmp_path: Path,
+) -> None:
     pyproject = tmp_path / "pyproject.toml"
     pyproject.write_text(
-        '[project]\nname = "arraypipe"\nversion = "0.51.0"\n'
-        'dependencies = ["arraybridge>=0.5.4"]\n',
+        '[project]\nname = "polystore"\nversion = "0.7.2"\ndependencies = ["arraybridge"]\n',
         encoding="utf-8",
     )
 
     def _drifted_probe(pkg: NormalizedName, repo: str) -> UpstreamFirstPartyStatus:
         del pkg
-        return DriftedUpstreamMainStatus(
-            latest_version=Version("0.5.4"),
-            github_repository=repo,
-            changed_inputs=("src/arraybridge/wire_frame.py",),
-        )
+        return DriftedUpstreamMainStatus(Version("0.5.5"), repo, ("src/arraybridge/core.py",))
 
-    errors = check_first_party_dependencies(
-        pyproject,
-        repositories=DEMO_REPOS,
-        upstream_probe=_drifted_probe,
-    )
-    assert len(errors) == 1
-    assert "unreleased main commits past PyPI v0.5.4" in errors[0]
-
-    with pytest.raises(RuntimeError, match="unreleased main commits past PyPI v0.5.4"):
-        sync_first_party_dependencies(
-            pyproject,
+    with pytest.raises(RuntimeError, match="unreleased main commits"):
+        build_release_distributions(
+            tmp_path,
+            auto_release_upstream=False,
             repositories=DEMO_REPOS,
             upstream_probe=_drifted_probe,
         )
 
 
-def test_probe_upstream_ignores_ci_and_docs_only_commits_on_main() -> None:
+def test_probe_upstream_first_party_status_detects_published_input_drift() -> None:
     def _reader(url: str, _headers: Mapping[str, str], _timeout: float) -> bytes:
         if "pypi.org" in url:
-            return json.dumps({"info": {"version": "0.5.4"}}).encode("utf-8")
-        if "api.github.com" in url:
+            return json.dumps({"info": {"version": "0.8.2"}}).encode("utf-8")
+        if "/compare/v0.8.2...main" in url:
             return json.dumps(
-                {
-                    "files": [
-                        {"filename": ".github/workflows/ci.yml"},
-                        {"filename": "docs/index.rst"},
-                        {"filename": "README.md"},
-                    ]
-                }
+                {"files": [{"filename": "README.md"}, {"filename": "src/zmqruntime/core.py"}]}
             ).encode("utf-8")
-        raise AssertionError(url)
+        raise HTTPError(url, 404, "not found", None, io.BytesIO(b""))  # type: ignore[arg-type]
 
     status = probe_upstream_first_party_status(
-        canonicalize_name("metaclass-registry"),
-        "OpenHCSDev/metaclass-registry",
+        canonicalize_name("zmqruntime"),
+        "OpenHCSDev/ZMQRuntime",
         url_reader=_reader,
     )
-    assert status == SyncedUpstreamFirstPartyStatus(
-        latest_version=Version("0.5.4"),
-        github_repository="OpenHCSDev/metaclass-registry",
-    )
+    assert isinstance(status, DriftedUpstreamMainStatus)
+    assert status.changed_inputs == ("src/zmqruntime/core.py",)
 
 
-def test_probe_upstream_flags_src_changes_or_missing_tag() -> None:
-    def _src_drift_reader(url: str, _headers: Mapping[str, str], _timeout: float) -> bytes:
-        if "pypi.org" in url:
-            return json.dumps({"info": {"version": "0.2.0"}}).encode("utf-8")
-        return json.dumps({"files": [{"filename": "src/ui_theme/effects.py"}]}).encode("utf-8")
-
-    drifted = probe_upstream_first_party_status(
-        canonicalize_name("ui-theme"),
-        "OpenHCSDev/ui-theme",
-        url_reader=_src_drift_reader,
-    )
-    assert drifted == DriftedUpstreamMainStatus(
-        latest_version=Version("0.2.0"),
-        github_repository="OpenHCSDev/ui-theme",
-        changed_inputs=("src/ui_theme/effects.py",),
-    )
-
-    def _missing_tag_reader(url: str, _headers: Mapping[str, str], _timeout: float) -> bytes:
-        if "pypi.org" in url:
-            return json.dumps({"info": {"version": "0.2.0"}}).encode("utf-8")
-        raise HTTPError(url, 404, "Not Found", hdrs=None, fp=io.BytesIO(b""))  # type: ignore[arg-type]
-
-    missing_tag = probe_upstream_first_party_status(
-        canonicalize_name("ui-theme"),
-        "OpenHCSDev/ui-theme",
-        url_reader=_missing_tag_reader,
-    )
-    with pytest.raises(RuntimeError, match="GitHub tag v0.2.0 is missing"):
-        missing_tag.require_synced_version("ui-theme")
-
-
-def test_sync_first_party_dependencies_preserves_single_quoted_markers(tmp_path: Path) -> None:
+def test_stamp_first_party_release_floors_preserves_single_quoted_markers(tmp_path: Path) -> None:
     pyproject = tmp_path / "pyproject.toml"
     pyproject.write_text(
-        """[project]
-name = "sample-app"
-version = "0.1.0"
-# Comment with apostrophe: 2.x's API
-dependencies = [
-    "openhcs-basicpy>=1.3.0; platform_system != 'Darwin' or platform_machine != 'x86_64'",
-    "polystore[bioformats]>=0.7.0",
-]
-
-[project.optional-dependencies]
-viz = [
-    "polystore[bioformats]>=0.7.0",
-]
-""",
+        '[project]\nname = "openhcs"\nversion = "0.4.0"\n'
+        'dependencies = [\n'
+        "    \"pyqt-reactive; sys_platform != 'win32'\",\n"
+        ']\n',
         encoding="utf-8",
     )
 
-    def probe(pkg: NormalizedName, repo: str) -> UpstreamFirstPartyStatus:
-        versions = {
-            canonicalize_name("openhcs-basicpy"): Version("1.3.1"),
-            canonicalize_name("polystore"): Version("0.7.1"),
-        }
-        return SyncedUpstreamFirstPartyStatus(versions[pkg], repo)
+    def _probe(_pkg: NormalizedName, repo: str) -> UpstreamFirstPartyStatus:
+        return SyncedUpstreamFirstPartyStatus(Version("0.12.2"), repo)
 
-    changes = sync_first_party_dependencies(pyproject, upstream_probe=probe)
-    assert len(changes) == 3
-    rendered = pyproject.read_text(encoding="utf-8")
-    assert "\"openhcs-basicpy>=1.3.1; platform_system != 'Darwin' or platform_machine != 'x86_64'\"" in rendered
-    assert rendered.count('"polystore[bioformats]>=0.7.1"') == 2
+    changes = stamp_first_party_release_floors(
+        pyproject,
+        repositories=DEMO_REPOS,
+        upstream_probe=_probe,
+    )
+    assert changes == (
+        "pyqt-reactive; sys_platform != 'win32' -> pyqt-reactive>=0.12.2; sys_platform != 'win32'",
+    )

@@ -82,7 +82,7 @@ def test_action_pinning_enforces_immutable_shas_and_matching_release_ops_ref(
         encoding="utf-8",
     )
     errors = check_repository_workflows(tmp_path)
-    assert len(errors) == 2
+    assert len(errors) == 3
     assert any("mutable action dependency actions/checkout@v4" in e for e in errors)
     assert any("release_ops_ref" in e for e in errors)
 
@@ -90,7 +90,8 @@ def test_action_pinning_enforces_immutable_shas_and_matching_release_ops_ref(
         f"name: CI\non: push\njobs:\n  g:\n    uses: OpenHCSDev/release-ops/.github/workflows/guardrails.yml@{sha_a}\n    with:\n      release_ops_ref: {sha_a}\n",
         encoding="utf-8",
     )
-    assert check_repository_workflows(tmp_path) == ()
+    sha_errors = check_repository_workflows(tmp_path)
+    assert any("mutable action dependency OpenHCSDev/release-ops" in e for e in sha_errors)
 
     # First-party OpenHCSDev/* @main workflows are admitted without manual SHA pinning
     (wf_dir / "ci.yml").write_text(
@@ -109,7 +110,7 @@ def test_action_pinning_enforces_immutable_shas_and_matching_release_ops_ref(
     assert "must be 'main'" in main_mismatch[0]
 
     (wf_dir / "ci.yml").write_text(
-        f"name: CI\non: push\njobs:\n  g:\n    uses: OpenHCSDev/release-ops/.github/workflows/guardrails.yml@{sha_a}\n    with:\n      release_ops_ref: {sha_a}\n",
+        "name: CI\non: push\njobs:\n  g:\n    uses: OpenHCSDev/release-ops/.github/workflows/guardrails.yml@main\n",
         encoding="utf-8",
     )
     gh_action_dir = tmp_path / ".github" / "actions" / "helper"

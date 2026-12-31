@@ -1,0 +1,102 @@
+name: Sync First-Party Main
+
+on:
+  workflow_call:
+    inputs:
+      publish_dirty_packages:
+        description: "Bump, tag, and await PyPI for external/* submodules ahead of their v* tags"
+        required: false
+        default: false
+        type: boolean
+      packages:
+        description: "Optional comma-separated subset of first-party packages"
+        required: false
+        default: ""
+        type: string
+    secrets:
+      release_token:
+        required: false
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  sync-origin-main:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out repository and submodules
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          submodules: recursive
+          token: ${{ secrets.release_token || github.token }}
+
+      - name: Set up Python
+        id: setup-python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Set up uv and release-ops
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: Install release-ops
+        run: |
+          uv pip install --python "${{ steps.setup-python.outputs.python-path }}" \
+            packaging requests "git+https://github.com/OpenHCSDev/release-ops@main"
+
+      - name: Strip manual pins and synchronize first-party locks or submodules against origin/main
+        env:
+          PUBLISH_DIRTY: ${{ inputs.publish_dirty_packages }}
+          SELECTED_PACKAGES: ${{ inputs.packages }}
+        run: |
+          set -euo pipefail
+          git config --global user.name "openhcs-release-bot"
+          git config --global user.email "actions@github.com"
+          if [[ -f pyproject.toml ]]; then
+            release-ops unpin-first-party-deps --no-uv-lock
+          fi
+          if [[ -f .gitmodules ]]; then
+            pkg_args=()
+            if [[ -n "$SELECTED_PACKAGES" ]]; then
+              pkg_args=(--packages "$SELECTED_PACKAGES")
+            fi
+            if [[ "$PUBLISH_DIRTY" == "true" ]]; then
+              release-ops sync-submodules release --push "${pkg_args[@]}"
+            else
+              release-ops sync-submodules sync "${pkg_args[@]}"
+            fi
+          fi
+          for lock_dir in . stack; do
+            if [[ -f "${lock_dir}/uv.lock" && -f "${lock_dir}/pyproject.toml" ]]; then
+              (cd "$lock_dir" && uv lock --upgrade)
+            fi
+          done
+
+      - name: Open or update automated sync pull request
+        env:
+          GH_TOKEN: ${{ secrets.release_token || github.token }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$(git status --porcelain)" ]]; then
+            echo "All first-party dependencies and locks already match origin/main."
+            exit 0
+          fi
+          branch_name="chore/auto-sync-first-party-main"
+          git checkout -B "$branch_name"
+          git add -A
+          commit_title="chore: automated sync of OpenHCSDev first-party main dependencies"
+          git commit -m "$commit_title"
+          git push --force-with-lease origin "$branch_name"
+          existing_pr=$(gh pr list --head "$branch_name" --state open --json number --jq '.[0].number // empty')
+          if [[ -z "$existing_pr" ]]; then
+            existing_pr=$(gh pr create \
+              --base main \
+              --head "$branch_name" \
+              --title "$commit_title" \
+              --body "Automated synchronization against \`OpenHCSDev\` \`origin/main\` via \`release-ops\`." \
+              | awk -F/ '{print $NF}')
+          fi
+          gh pr merge "$existing_pr" --squash --auto --delete-branch || true

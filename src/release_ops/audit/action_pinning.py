@@ -30,20 +30,30 @@ def _check_steps_budget(
 ) -> None:
     for step in steps:
         run_body = step.optional_str("run")
+        step_label = step.optional_str("name", default="<unnamed>") or "<unnamed>"
         if _exceeds_expression_budget(run_body):
-            step_label = step.optional_str("name", default="<unnamed>") or "<unnamed>"
             errors.append(
                 f"{scope_prefix}:{step_label}: expression run exceeds {GITHUB_EXPRESSION_SOURCE_LIMIT} chars"
             )
+        for pinned_match in FIRST_PARTY_PINNED_GIT_URL.finditer(run_body):
+            errors.append(
+                f"{scope_prefix}:{step_label}: manual OpenHCSDev ref pin {pinned_match.group(0)!r} forbidden; use @main"
+            )
+
+
+FIRST_PARTY_PINNED_GIT_URL = re.compile(
+    r"github\.com/OpenHCSDev/[A-Za-z0-9_.-]+(?:\.git)?@(?!main\b)[0-9a-fA-FvV][0-9A-Za-z_.-]*"
+)
 
 
 def _is_admitted_uses_target(target: str) -> bool:
     if target.startswith("./"):
         return True
+    if target.lower().startswith("openhcsdev/"):
+        return bool(FIRST_PARTY_MAIN_ACTION.fullmatch(target))
     return bool(
         IMMUTABLE_ACTION.fullmatch(target)
         or IMMUTABLE_CONTAINER.fullmatch(target)
-        or FIRST_PARTY_MAIN_ACTION.fullmatch(target)
     )
 
 

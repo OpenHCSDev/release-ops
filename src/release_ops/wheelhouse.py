@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 import sys
 from abc import ABC, abstractmethod
@@ -12,6 +13,7 @@ from pathlib import Path
 
 from packaging.utils import InvalidWheelFilename, NormalizedName, parse_wheel_filename
 
+from release_ops.audit.first_party_deps import first_party_main_override_lines
 from release_ops.audit.wheel_deployment import validate_wheel_deployment
 from release_ops.boundary import BoundaryDecodeError, decode_json_str_tuple
 from release_ops.pypi import (
@@ -204,34 +206,79 @@ def build_and_install_candidate(
         root_wheel = wheel_source.resolve_validated_wheel(wheel_directory)
 
     extras_suffix = f"[{','.join(extras)}]" if extras else ""
-    subprocess.run(
-        (
-            sys.executable,
-            "-m",
-            "pip",
-            "install",
-            "--find-links",
-            str(wheel_directory),
-            *dependency_requirements,
-            f"{root_wheel}{extras_suffix}",
-            *additional_requirements,
-        ),
-        check=True,
-        cwd=wheel_directory,
-    )
-    subprocess.run(
-        (
-            sys.executable,
-            "-m",
-            "pip",
-            "install",
-            "--no-deps",
-            "--force-reinstall",
-            str(root_wheel),
-        ),
-        check=True,
-        cwd=wheel_directory,
-    )
+    uv_bin = shutil.which("uv") or ""
+    if (
+        uv_bin
+        and dependency_source is not CandidateDependencySource.SUBMODULES
+        and not published_wheel_requirements
+    ):
+        overrides_path = wheel_directory / "first-party-main-overrides.txt"
+        override_lines = first_party_main_override_lines(
+            repo_root / "pyproject.toml",
+            excluded_packages=tuple(project.canonical_name for project in local_projects),
+        )
+        overrides_path.write_text("\n".join(override_lines) + "\n", encoding="utf-8")
+        subprocess.run(
+            (
+                uv_bin,
+                "pip",
+                "install",
+                "--python",
+                sys.executable,
+                "--find-links",
+                str(wheel_directory),
+                "--override",
+                str(overrides_path),
+                *dependency_requirements,
+                f"{root_wheel}{extras_suffix}",
+                *additional_requirements,
+            ),
+            check=True,
+            cwd=wheel_directory,
+        )
+        subprocess.run(
+            (
+                uv_bin,
+                "pip",
+                "install",
+                "--python",
+                sys.executable,
+                "--no-deps",
+                "--force-reinstall",
+                str(root_wheel),
+            ),
+            check=True,
+            cwd=wheel_directory,
+        )
+    else:
+        subprocess.run(
+            (
+                sys.executable,
+                "-m",
+                "pip",
+                "install",
+                "--find-links",
+                str(wheel_directory),
+                *dependency_requirements,
+                f"{root_wheel}{extras_suffix}",
+                *additional_requirements,
+            ),
+            check=True,
+            cwd=wheel_directory,
+        )
+        subprocess.run(
+            (
+                sys.executable,
+                "-m",
+                "pip",
+                "install",
+                "--no-deps",
+                "--force-reinstall",
+                str(root_wheel),
+            ),
+            check=True,
+            cwd=wheel_directory,
+        )
 
     if dependency_source is CandidateDependencySource.SUBMODULES:
         mismatches = tuple(
