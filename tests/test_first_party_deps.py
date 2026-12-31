@@ -170,3 +170,37 @@ def test_probe_upstream_flags_src_changes_or_missing_tag() -> None:
     )
     with pytest.raises(RuntimeError, match="GitHub tag v0.2.0 is missing"):
         missing_tag.require_synced_version("ui-theme")
+
+
+def test_sync_first_party_dependencies_preserves_single_quoted_markers(tmp_path: Path) -> None:
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text(
+        """[project]
+name = "sample-app"
+version = "0.1.0"
+# Comment with apostrophe: 2.x's API
+dependencies = [
+    "openhcs-basicpy>=1.3.0; platform_system != 'Darwin' or platform_machine != 'x86_64'",
+    "polystore[bioformats]>=0.7.0",
+]
+
+[project.optional-dependencies]
+viz = [
+    "polystore[bioformats]>=0.7.0",
+]
+""",
+        encoding="utf-8",
+    )
+
+    def probe(pkg: NormalizedName, repo: str) -> UpstreamFirstPartyStatus:
+        versions = {
+            canonicalize_name("openhcs-basicpy"): Version("1.3.1"),
+            canonicalize_name("polystore"): Version("0.7.1"),
+        }
+        return SyncedUpstreamFirstPartyStatus(versions[pkg], repo)
+
+    changes = sync_first_party_dependencies(pyproject, upstream_probe=probe)
+    assert len(changes) == 3
+    rendered = pyproject.read_text(encoding="utf-8")
+    assert "\"openhcs-basicpy>=1.3.1; platform_system != 'Darwin' or platform_machine != 'x86_64'\"" in rendered
+    assert rendered.count('"polystore[bioformats]>=0.7.1"') == 2
