@@ -18,16 +18,6 @@ on:
         required: false
         default: ""
         type: string
-      thin_client_only:
-        description: "Install only the OpenHCSDev Qt FormGen thin-client stack and install the target package with --no-deps (skips heavy desktop/CUDA dependencies)"
-        required: false
-        default: false
-        type: boolean
-      extra_thin_packages:
-        description: "Optional space-separated additional packages to install when thin_client_only is true"
-        required: false
-        default: ""
-        type: string
       build_apk:
         description: "Compile arm64-v8a APK via Android NDK + patched Qt6 Gui after bundle-check"
         required: false
@@ -66,8 +56,6 @@ jobs:
         env:
           RELEASE_OPS_REF: ${{ inputs.release_ops_ref }}
           INSTALL_EXTRAS: ${{ inputs.install_extras }}
-          THIN_CLIENT_ONLY: ${{ inputs.thin_client_only }}
-          EXTRA_THIN_PACKAGES: ${{ inputs.extra_thin_packages }}
         run: |
           set -euo pipefail
           if [[ "$GITHUB_REPOSITORY" == "OpenHCSDev/release-ops" && "$RELEASE_OPS_REF" == "main" ]]; then
@@ -77,19 +65,22 @@ jobs:
           fi
           python -m pip install --quiet uv "$ro_spec"
           uv venv --python "$(command -v python)" "$RUNNER_TEMP/android-rt"
-          if [[ "$THIN_CLIENT_ONLY" == "true" ]]; then
-            read -r -a extra_pkgs <<< "$EXTRA_THIN_PACKAGES"
-            uv pip install --python "$RUNNER_TEMP/android-rt/bin/python" \
-              PySide6 pyqt-reactive formbridge zmqruntime certifi "${extra_pkgs[@]}"
-            uv pip install --python "$RUNNER_TEMP/android-rt/bin/python" --no-deps .
-          else
-            pkg_spec="."
-            if [[ -n "$INSTALL_EXTRAS" ]]; then
-              pkg_spec=".[${INSTALL_EXTRAS}]"
-            fi
-            uv pip install --python "$RUNNER_TEMP/android-rt/bin/python" \
-              PySide6 pyqt-reactive certifi "$pkg_spec"
-          fi
+          python - <<'PYINSTALL'
+          import os, subprocess, tomllib
+          from pathlib import Path
+          rt = os.environ["RUNNER_TEMP"] + "/android-rt"
+          rt_py = f"{rt}/bin/python"
+          extras = [e.strip() for e in os.environ.get("INSTALL_EXTRAS", "").split(",") if e.strip()]
+          data = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
+          if data.get("tool", {}).get("uv", {}).get("sources"):
+              env = {**os.environ, "UV_PROJECT_ENVIRONMENT": rt}
+              extra_flags = [arg for ex in extras for arg in ("--extra", ex)]
+              subprocess.run(["uv", "sync", "--python", rt_py, "--no-dev", "--no-editable", *extra_flags], env=env, check=True)
+              subprocess.run(["uv", "pip", "install", "--python", rt_py, "PySide6", "pyqt-reactive", "certifi"], check=True)
+          else:
+              pkg_spec = f".[{','.join(extras)}]" if extras else "."
+              subprocess.run(["uv", "pip", "install", "--python", rt_py, "PySide6", "pyqt-reactive", "certifi", pkg_spec], check=True)
+          PYINSTALL
 
       - name: Verify isolated -S -B -O1 Android bundle closure and lazy-import graph
         env:
@@ -132,8 +123,6 @@ jobs:
         env:
           RELEASE_OPS_REF: ${{ inputs.release_ops_ref }}
           INSTALL_EXTRAS: ${{ inputs.install_extras }}
-          THIN_CLIENT_ONLY: ${{ inputs.thin_client_only }}
-          EXTRA_THIN_PACKAGES: ${{ inputs.extra_thin_packages }}
         run: |
           set -euo pipefail
           if [[ "$GITHUB_REPOSITORY" == "OpenHCSDev/release-ops" && "$RELEASE_OPS_REF" == "main" ]]; then
@@ -143,19 +132,22 @@ jobs:
           fi
           python -m pip install --quiet uv "$ro_spec"
           uv venv --python "$(command -v python)" "$RUNNER_TEMP/android-rt"
-          if [[ "$THIN_CLIENT_ONLY" == "true" ]]; then
-            read -r -a extra_pkgs <<< "$EXTRA_THIN_PACKAGES"
-            uv pip install --python "$RUNNER_TEMP/android-rt/bin/python" \
-              PySide6 pyqt-reactive formbridge zmqruntime certifi "${extra_pkgs[@]}"
-            uv pip install --python "$RUNNER_TEMP/android-rt/bin/python" --no-deps .
-          else
-            pkg_spec="."
-            if [[ -n "$INSTALL_EXTRAS" ]]; then
-              pkg_spec=".[${INSTALL_EXTRAS}]"
-            fi
-            uv pip install --python "$RUNNER_TEMP/android-rt/bin/python" \
-              PySide6 pyqt-reactive certifi "$pkg_spec"
-          fi
+          python - <<'PYINSTALL'
+          import os, subprocess, tomllib
+          from pathlib import Path
+          rt = os.environ["RUNNER_TEMP"] + "/android-rt"
+          rt_py = f"{rt}/bin/python"
+          extras = [e.strip() for e in os.environ.get("INSTALL_EXTRAS", "").split(",") if e.strip()]
+          data = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
+          if data.get("tool", {}).get("uv", {}).get("sources"):
+              env = {**os.environ, "UV_PROJECT_ENVIRONMENT": rt}
+              extra_flags = [arg for ex in extras for arg in ("--extra", ex)]
+              subprocess.run(["uv", "sync", "--python", rt_py, "--no-dev", "--no-editable", *extra_flags], env=env, check=True)
+              subprocess.run(["uv", "pip", "install", "--python", rt_py, "PySide6", "pyqt-reactive", "certifi"], check=True)
+          else:
+              pkg_spec = f".[{','.join(extras)}]" if extras else "."
+              subprocess.run(["uv", "pip", "install", "--python", rt_py, "PySide6", "pyqt-reactive", "certifi", pkg_spec], check=True)
+          PYINSTALL
 
       - name: Provision Android toolchain and build arm64-v8a debug APK
         id: build
