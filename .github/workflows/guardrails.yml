@@ -35,11 +35,12 @@ permissions:
 jobs:
   structural-ratchet:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          submodules: ${{ inputs.submodules }}
 
       - name: Validate GitHub Actions workflows with actionlint
         env:
@@ -55,7 +56,9 @@ jobs:
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.14"
+          python-version: "3.12"
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
 
       - name: Install release-ops and uv
         env:
@@ -123,14 +126,27 @@ jobs:
             fi
           done
           if [[ "${#active_roots[@]}" -gt 0 ]]; then
+            if [[ -f pyproject.toml ]]; then
+              uv venv --python "$(command -v python)" "$GITHUB_WORKSPACE/.venv"
+              mapfile -t local_projects < <(release-ops list-local-projects)
+              install_targets=()
+              if [[ "${#local_projects[@]}" -gt 0 ]]; then
+                install_targets+=("${local_projects[@]}")
+              fi
+              install_targets+=(".")
+              uv pip install --python "$GITHUB_WORKSPACE/.venv/bin/python" "${install_targets[@]}"
+            fi
             nra_src="$RUNNER_TEMP/nra-src"
             nra_rt="$RUNNER_TEMP/nra-rt"
             git clone --quiet --depth 1 --branch main https://github.com/OpenHCSDev/NominalRefactorAdvisor.git "$nra_src"
-            uvx --python 3.14 --from "$nra_src" nra install "$nra_src" \
+            uvx --python "$(command -v python)" --from "$nra_src" nra install "$nra_src" \
               --revision "$(git -C "$nra_src" rev-parse HEAD)" \
               --python "$(command -v python)" \
               --home "$nra_rt" --bin-dir "$nra_rt/bin" \
               --cache-home "$nra_rt/cache"
+            if [[ -d "$GITHUB_WORKSPACE/.venv" ]]; then
+              export VIRTUAL_ENV="$GITHUB_WORKSPACE/.venv"
+            fi
             "$nra_rt/bin/nra" . --no-economics --parse-workers 1 --analysis-workers 0 --diff-base "$base" --fail-on-new
           fi
 
