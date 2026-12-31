@@ -22,6 +22,98 @@ DEFAULT_FORBIDDEN_UI_PREFIXES: tuple[str, ...] = (
 )
 DEFAULT_SHARED_KNOWN_LAZY: tuple[tuple[str, str], ...] = (
     (
+        "python_introspect.nominal.field_codec -> pydantic",
+        "pydantic. Optional Pydantic JsonValue check; nominal FieldCodec uses stdlib types",
+    ),
+    (
+        "arraybridge.array_geometry -> numpy",
+        "numpy. Server/compute array geometry; thin clients decode QImage frames directly",
+    ),
+    (
+        "arraybridge.decorators -> numpy",
+        "numpy. DtypeConversion.numpy_dtype; config forms use enum symbols only",
+    ),
+    (
+        "arraybridge.libraries -> numpy",
+        "numpy. Server ArrayLibrary execution backend",
+    ),
+    (
+        "arraypipe.payload.runtime_array_values -> numpy",
+        "numpy. Server array value arithmetic; thin clients inspect config types only",
+    ),
+    (
+        "arraypipe.payload.runtime_plane_projection -> numpy",
+        "numpy. Server plane array stacking; thin clients inspect config types only",
+    ),
+    (
+        "formbridge.runtime_platform -> psutil",
+        "psutil. Desktop local process inspection; mobile clients connect remotely",
+    ),
+    (
+        "polystore.base -> numpy",
+        "numpy. Server storage array read/write backend",
+    ),
+    (
+        "polystore.config -> numcodecs",
+        "numcodecs. Server Zarr v2 codec instantiation",
+    ),
+    (
+        "polystore.config -> numcodecs.zarr3",
+        "numcodecs.zarr3. Server Zarr v3 LZ4 codec instantiation",
+    ),
+    (
+        "polystore.config -> ome_zarr.format",
+        "ome_zarr. Server OME-Zarr format writer",
+    ),
+    (
+        "polystore.config -> zarr.codecs",
+        "zarr. Server Zarr v3 codec instantiation",
+    ),
+    (
+        "portalocker.portalocker -> pywintypes",
+        "pywin32. Windows-only file locking branch inside portalocker",
+    ),
+    (
+        "portalocker.portalocker -> win32con",
+        "pywin32. Windows-only file locking branch inside portalocker",
+    ),
+    (
+        "portalocker.portalocker -> win32file",
+        "pywin32. Windows-only file locking branch inside portalocker",
+    ),
+    (
+        "portalocker.portalocker -> winerror",
+        "pywin32. Windows-only file locking branch inside portalocker",
+    ),
+    (
+        "zmqruntime.messages -> psutil",
+        "psutil. Local ZMQ worker process liveness",
+    ),
+    (
+        "zmqruntime.messages -> zmq",
+        "pyzmq. Local ZMQ IPC/TCP transport; thin clients use stdlib RelayConnection",
+    ),
+    (
+        "zmqruntime.timeouts -> zmq",
+        "pyzmq. Local ZMQ socket option setter",
+    ),
+    (
+        "zmqruntime.transport -> zmq",
+        "pyzmq. Local ZMQ transport; thin clients use stdlib RelayConnection",
+    ),
+    (
+        "zmqruntime.transport_modes -> psutil",
+        "psutil. Local ZMQ IPC peer inspection",
+    ),
+    (
+        "zmqruntime.transport_modes -> zmq",
+        "pyzmq. Local ZMQ transport mode probe",
+    ),
+    (
+        "zmqruntime.viewer_protocol -> zmq",
+        "pyzmq. Local ZMQ viewer server; thin clients stream over ObservationService",
+    ),
+    (
         "objectstate.object_state_registry -> dill",
         "dill. Qt: optional ObjectState history serialization",
     ),
@@ -369,12 +461,17 @@ def discover_android_project_spec(repo_root: Path) -> AndroidProjectSpec:
         )
     )
 
-    strict_known_lazy = android_map.has("known_lazy")
-    known_pairs = (
-        tuple(sorted(android_map.submap_or_empty("known_lazy").to_str_dict().items()))
-        if strict_known_lazy
-        else DEFAULT_SHARED_KNOWN_LAZY
-    )
+    app_lazy = android_map.submap_or_empty("known_lazy").to_str_dict()
+    if raw_formgen:
+        strict_known_lazy = False
+        known_pairs = tuple(sorted({**dict(DEFAULT_SHARED_KNOWN_LAZY), **app_lazy}.items()))
+    else:
+        strict_known_lazy = android_map.has("known_lazy")
+        known_pairs = (
+            tuple(sorted(app_lazy.items()))
+            if strict_known_lazy
+            else DEFAULT_SHARED_KNOWN_LAZY
+        )
 
     default_notif = f"{title} connected"
     notification_title = android_map.optional_str("notification_title", default=default_notif).strip() or default_notif

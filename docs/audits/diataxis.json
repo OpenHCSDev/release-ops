@@ -44,7 +44,7 @@
     "authority": [
       {
         "path": "src/release_ops/__init__.py",
-        "sha256": "73f1f72ed27e1da5d5abdd110d6bed1baf452bb13124d1f509fad763f1f00a6c",
+        "sha256": "ea26060518a536ba393a9dff3f9f802f35ab906f281c1c3d37a02c668db0e50f",
         "role": "Defines package scope and version authority projected by zero-copy Sphinx build-docs."
       }
     ],
@@ -154,7 +154,7 @@
   },
   {
     "path": "docs/source/reference/cli_and_config.rst",
-    "source_sha256": "a03e8187172f0bf27ead061662a3cbd3aa0ad64e4923643c55bdc9d6056add0d",
+    "source_sha256": "97706e6e26bd2737dedeee4e481bb27adba8070d754c9749a72fb3bd689ca53d",
     "audience": [
       "package maintainers",
       "CI engineers"
@@ -169,6 +169,16 @@
           "render_dataclass_fields_rst"
         ],
         "role": "Projects live dataclass field tables into the reference page at Sphinx build time."
+      },
+      {
+        "path": "src/release_ops/android/spec.py",
+        "sha256": "227735659395c763ab0fa06fb315b805fd48a44f9b1aad238f374c0f03533abb",
+        "symbols": [
+          "AndroidProjectSpec",
+          "CustomEntrypointLaunch",
+          "DeclaredFormGenLaunch"
+        ],
+        "role": "Declares Android packaging and DeclaredFormGenLaunch configuration records projected into the reference page."
       }
     ],
     "findings": [],

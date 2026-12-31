@@ -22,3 +22,12 @@ Static Website Configuration Fields
 -----------------------------------
 
 .. openhcsdev-dataclass-fields:: release_ops.website:WebsiteConfig
+
+Android Packaging Configuration Fields
+--------------------------------------
+
+.. openhcsdev-dataclass-fields:: release_ops.android.spec:AndroidProjectSpec
+
+.. openhcsdev-dataclass-fields:: release_ops.android.spec:CustomEntrypointLaunch
+
+.. openhcsdev-dataclass-fields:: release_ops.android.spec:DeclaredFormGenLaunch

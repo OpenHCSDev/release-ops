@@ -32,6 +32,7 @@ STATIC_APP_ENTRIES: tuple[AppFolderEntry, ...] = (
     AppFolderEntry("cacert.pem", "assemble: TLS CA bundle", ships=True),
     AppFolderEntry("wal", "assemble: optional pywal palette directory", ships=True, folder=True),
     AppFolderEntry("__pycache__", "assemble: top-level module bytecode", ships=True, folder=True),
+    AppFolderEntry("*.dist-info", "assemble: PEP 376 distribution metadata", ships=True, folder=True),
     AppFolderEntry("jar", "assemble: extracted PySide6 Android jars", ships=False, folder=True),
     AppFolderEntry("p4a-recipes", "assemble: rendered python-for-android recipes", ships=False, folder=True),
     AppFolderEntry("keepalive-src", "assemble: rendered keep-alive Java sources", ships=False, folder=True),

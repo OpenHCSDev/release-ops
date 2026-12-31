@@ -26,6 +26,7 @@ from release_ops.android.recipe_built import (
 )
 from release_ops.android.spec import AndroidPackagingError, AndroidProjectSpec
 from release_ops.boundary import BoundaryDecodeError, BoundaryMap
+from release_ops.versioning import discover_project_identity
 
 ANDROID_API_LEVEL = "35"
 ANDROID_MIN_API_LEVEL = "28"
@@ -219,6 +220,55 @@ def _stage_hatch_wheel_force_includes(package_root: Path, target_dir: Path) -> N
             shutil.copy2(src_path, dst_path)
 
 
+
+
+def _normalize_dist_prefix(name: str) -> str:
+    return "".join("_" if ch in "-." else ch.lower() for ch in name)
+
+
+def _stage_package_dist_info(package_root: Path, resolved_app: Path) -> None:
+    """Materialize minimal PEP 376 ``.dist-info/METADATA`` so ``importlib.metadata`` works under ``-S`` and on Android."""
+    pkg_stem = package_root.stem if package_root.is_file() else package_root.name
+    norm_pkg = _normalize_dist_prefix(pkg_stem)
+
+    # 1. Check sibling .dist-info directories in site-packages
+    parent = package_root.parent
+    if parent.is_dir():
+        for dist_dir in sorted(parent.glob("*.dist-info")):
+            dist_prefix = _normalize_dist_prefix(dist_dir.name.split("-", 1)[0])
+            top_txt = dist_dir / "top_level.txt"
+            top_names = (
+                {ln.strip() for ln in top_txt.read_text(encoding="utf-8").splitlines() if ln.strip()}
+                if top_txt.is_file()
+                else set()
+            )
+            if dist_prefix == norm_pkg or pkg_stem in top_names:
+                meta_src = dist_dir / "METADATA"
+                if meta_src.is_file():
+                    dst_info = resolved_app / dist_dir.name
+                    dst_info.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(meta_src, dst_info / "METADATA")
+                    if top_txt.is_file():
+                        shutil.copy2(top_txt, dst_info / "top_level.txt")
+                    return
+
+    # 2. Check editable/source checkout pyproject.toml
+    for cand in (package_root.parent.parent, package_root.parent):
+        pyproject = cand / "pyproject.toml"
+        if pyproject.is_file() and "[project]" in pyproject.read_text(encoding="utf-8"):
+            ident = discover_project_identity(cand)
+            dist_slug = _normalize_dist_prefix(str(ident.canonical_name))
+            ver_str = str(ident.version)
+            dst_info = resolved_app / f"{dist_slug}-{ver_str}.dist-info"
+            dst_info.mkdir(parents=True, exist_ok=True)
+            (dst_info / "METADATA").write_text(
+                f"Metadata-Version: 2.1\nName: {ident.canonical_name}\nVersion: {ver_str}\n",
+                encoding="utf-8",
+            )
+            (dst_info / "top_level.txt").write_text(f"{pkg_stem}\n", encoding="utf-8")
+            return
+
+
 def _discover_wal_files() -> tuple[Path, ...]:
     env_snapshot = dict(os.environ.items())
     raw_wal_dir = env_snapshot.get("PYWAL_CACHE_DIR", "").strip()
@@ -257,7 +307,7 @@ def assemble_android_app_folder(
     )
     closure_names = frozenset(entry.root.name for entry in shipped_entries)
 
-    for leftover in (*stale_entries(resolved_app, closure_names, spec), resolved_app / "__pycache__"):
+    for leftover in (*stale_entries(resolved_app, closure_names, spec), *resolved_app.glob("*.dist-info"), resolved_app / "__pycache__"):
         if leftover.is_dir():
             shutil.rmtree(leftover)
         elif leftover.exists():
@@ -276,6 +326,7 @@ def assemble_android_app_folder(
             _stage_hatch_wheel_force_includes(entry.root, target)
         else:
             shutil.copy2(entry.root, target)
+        _stage_package_dist_info(entry.root, resolved_app)
         copied_targets.append(target)
 
     if copied_targets:
