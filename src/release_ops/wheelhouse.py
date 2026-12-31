@@ -13,7 +13,7 @@ from pathlib import Path
 
 from packaging.utils import InvalidWheelFilename, NormalizedName, parse_wheel_filename
 
-from release_ops.audit.first_party_deps import first_party_main_override_lines
+from release_ops.audit.first_party_deps import collect_declared_first_party_requirements, first_party_main_override_lines
 from release_ops.audit.wheel_deployment import validate_wheel_deployment
 from release_ops.boundary import BoundaryDecodeError, decode_json_str_tuple
 from release_ops.pypi import (
@@ -211,6 +211,7 @@ def build_and_install_candidate(
         uv_bin
         and dependency_source is not CandidateDependencySource.SUBMODULES
         and not published_wheel_requirements
+        and bool(collect_declared_first_party_requirements(repo_root / "pyproject.toml"))
     ):
         overrides_path = wheel_directory / "first-party-main-overrides.txt"
         override_lines = first_party_main_override_lines(
