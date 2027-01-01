@@ -73,6 +73,50 @@ FIRST_PARTY_REPOSITORIES: Mapping[NormalizedName, str] = MappingProxyType(
         canonicalize_name("zmqruntime"): "OpenHCSDev/ZMQRuntime",
     }
 )
+CANONICAL_FIRST_PARTY_BRANCHES: Mapping[str, str] = MappingProxyType(
+    {
+        "OpenHCSDev/NominalRefactorAdvisor": "salvage/clean-core",
+        "OpenHCSDev/DQDock": "salvage/clean-core",
+    }
+)
+_LIVE_CANONICAL_BRANCH_CACHE: dict[str, str] = {}
+
+
+def admitted_first_party_branches(github_repository: str) -> tuple[str, ...]:
+    """Return admitted branch names in git declarations for ``github_repository``."""
+    preferred = CANONICAL_FIRST_PARTY_BRANCHES.get(github_repository, "main")
+    if preferred != "main":
+        return (preferred, "main")
+    return ("main",)
+
+
+def resolve_live_canonical_branch(github_repository: str) -> str:
+    """Resolve the live canonical branch on GitHub, falling back to ``main`` post-merge."""
+    preferred = CANONICAL_FIRST_PARTY_BRANCHES.get(github_repository, "main")
+    if preferred == "main":
+        return "main"
+    cached = _LIVE_CANONICAL_BRANCH_CACHE.get(github_repository)
+    if cached is not None:
+        return cached
+    proc = subprocess.run(
+        (
+            "git",
+            "ls-remote",
+            "--exit-code",
+            "--heads",
+            f"https://github.com/{github_repository}.git",
+            preferred,
+        ),
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        check=False,
+        timeout=15,
+    )
+    resolved = preferred if proc.returncode == 0 else "main"
+    _LIVE_CANONICAL_BRANCH_CACHE[github_repository] = resolved
+    return resolved
+
+
 DOWNSTREAM_SYNC_REPOSITORIES: tuple[str, ...] = (
     "OpenHCSDev/agent-comms",
     "OpenHCSDev/toad",
@@ -90,8 +134,9 @@ def is_published_repo_input(relative_path: str) -> bool:
 
 
 def _admitted_direct_git_url(url: str, github_repository: str) -> bool:
+    branches_alt = "|".join(re.escape(b) for b in admitted_first_party_branches(github_repository))
     pattern = re.compile(
-        rf"^git\+https://github\.com/{re.escape(github_repository)}(?:\.git)?@main$",
+        rf"^git\+https://github\.com/{re.escape(github_repository)}(?:\.git)?@(?:{branches_alt})$",
         re.IGNORECASE,
     )
     return bool(pattern.fullmatch(url.strip()))
@@ -343,9 +388,10 @@ def probe_upstream_first_party_status(
         )
     )
 
+    canonical_branch = resolve_live_canonical_branch(github_repository)
     compare_url = (
         f"{GITHUB_API_REPOS_BASE_URL}/{github_repository}/compare/"
-        f"{quote(f'v{latest_version}', safe='')}...main"
+        f"{quote(f'v{latest_version}', safe='')}...{quote(canonical_branch, safe='/')}"
     )
     try:
         compare_raw = url_reader(compare_url, gh_headers, 30.0).decode("utf-8")
@@ -453,10 +499,16 @@ def _audit_uv_sources(
                 )
         git_url = entry.optional_str("git")
         branch = entry.optional_str("branch")
-        if git_url and branch != "main":
+        admitted_branches = admitted_first_party_branches(repositories[pkg_key])
+        if git_url and branch not in admitted_branches:
+            expected_msg = (
+                f"branch = {admitted_branches[0]!r}"
+                if len(admitted_branches) == 1
+                else f"branch in {admitted_branches!r}"
+            )
             errors.append(
                 f"tool.uv.sources.{raw_pkg}: git source for OpenHCSDev package {pkg_key} "
-                f"must specify branch = 'main' (got branch={branch!r})."
+                f"must specify {expected_msg} (got branch={branch!r})."
             )
 
 
@@ -569,7 +621,8 @@ def first_party_main_override_lines(
         repo = repositories[pkg]
         pkg_extras = sorted(extras_by_pkg.get(pkg, ()))
         extras_suffix = f"[{','.join(pkg_extras)}]" if pkg_extras else ""
-        lines.append(f"{pkg}{extras_suffix} @ git+https://github.com/{repo}.git@main")
+        target_branch = resolve_live_canonical_branch(repo)
+        lines.append(f"{pkg}{extras_suffix} @ git+https://github.com/{repo}.git@{target_branch}")
     return tuple(lines)
 
 

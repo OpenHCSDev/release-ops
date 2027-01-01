@@ -205,3 +205,21 @@ def test_stamp_first_party_release_floors_preserves_single_quoted_markers(tmp_pa
     assert changes == (
         "pyqt-reactive; sys_platform != 'win32' -> pyqt-reactive>=0.12.2; sys_platform != 'win32'",
     )
+
+
+
+def test_canonical_clean_core_branch_admitted_in_uv_sources(tmp_path: Path) -> None:
+    pyproject = tmp_path / "pyproject.toml"
+    pyproject.write_text(
+        """[project]
+name = "demo-consumer"
+version = "0.1.0"
+dependencies = ["nominal-refactor-advisor", "dqdock"]
+
+[tool.uv.sources]
+nominal-refactor-advisor = { git = "https://github.com/OpenHCSDev/NominalRefactorAdvisor", branch = "salvage/clean-core" }
+dqdock = { git = "https://github.com/OpenHCSDev/DQDock", branch = "salvage/clean-core" }
+""",
+        encoding="utf-8",
+    )
+    assert check_first_party_dependencies(pyproject) == ()
