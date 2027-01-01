@@ -30,6 +30,18 @@ class CandidateDependencySource(str, Enum):
     PYPI = "pypi"
     SUBMODULES = "submodules"
 
+    def uses_first_party_main_overrides(
+        self,
+        repo_root: Path,
+        published_wheel_requirements: tuple[str, ...],
+        uv_bin: str,
+    ) -> bool:
+        if not uv_bin or published_wheel_requirements:
+            return False
+        if self is CandidateDependencySource.SUBMODULES:
+            return False
+        return bool(collect_declared_first_party_requirements(repo_root / "pyproject.toml"))
+
 
 def _build_wheel(project_root: Path, wheel_directory: Path) -> None:
     subprocess.run(
@@ -207,11 +219,10 @@ def build_and_install_candidate(
 
     extras_suffix = f"[{','.join(extras)}]" if extras else ""
     uv_bin = shutil.which("uv") or ""
-    if (
-        uv_bin
-        and dependency_source is not CandidateDependencySource.SUBMODULES
-        and not published_wheel_requirements
-        and bool(collect_declared_first_party_requirements(repo_root / "pyproject.toml"))
+    if dependency_source.uses_first_party_main_overrides(
+        repo_root,
+        published_wheel_requirements,
+        uv_bin,
     ):
         overrides_path = wheel_directory / "first-party-main-overrides.txt"
         override_lines = first_party_main_override_lines(
