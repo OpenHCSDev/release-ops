@@ -78,8 +78,11 @@ jobs:
               subprocess.run(["uv", "sync", "--python", rt_py, "--no-dev", "--no-editable", *extra_flags], env=env, check=True)
               subprocess.run(["uv", "pip", "install", "--python", rt_py, "PySide6", "pyqt-reactive", "certifi"], check=True)
           else:
+              from release_ops.audit.first_party_deps import first_party_main_override_lines
+              ov_file = Path(rt).parent / "first-party-main.txt"
+              ov_file.write_text("\n".join(first_party_main_override_lines(Path("pyproject.toml"))) + "\n", encoding="utf-8")
               pkg_spec = f".[{','.join(extras)}]" if extras else "."
-              subprocess.run(["uv", "pip", "install", "--python", rt_py, "PySide6", "pyqt-reactive", "certifi", pkg_spec], check=True)
+              subprocess.run(["uv", "pip", "install", "--python", rt_py, "--override", str(ov_file), "PySide6", "pyqt-reactive", "certifi", pkg_spec], check=True)
           PYINSTALL
 
       - name: Verify isolated -S -B -O1 Android bundle closure and lazy-import graph
@@ -145,8 +148,11 @@ jobs:
               subprocess.run(["uv", "sync", "--python", rt_py, "--no-dev", "--no-editable", *extra_flags], env=env, check=True)
               subprocess.run(["uv", "pip", "install", "--python", rt_py, "PySide6", "pyqt-reactive", "certifi"], check=True)
           else:
+              from release_ops.audit.first_party_deps import first_party_main_override_lines
+              ov_file = Path(rt).parent / "first-party-main.txt"
+              ov_file.write_text("\n".join(first_party_main_override_lines(Path("pyproject.toml"))) + "\n", encoding="utf-8")
               pkg_spec = f".[{','.join(extras)}]" if extras else "."
-              subprocess.run(["uv", "pip", "install", "--python", rt_py, "PySide6", "pyqt-reactive", "certifi", pkg_spec], check=True)
+              subprocess.run(["uv", "pip", "install", "--python", rt_py, "--override", str(ov_file), "PySide6", "pyqt-reactive", "certifi", pkg_spec], check=True)
           PYINSTALL
 
       - name: Provision Android toolchain and build arm64-v8a debug APK

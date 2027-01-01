@@ -24,8 +24,11 @@ from release_ops.android import (
 )
 from release_ops.audit.action_pinning import check_repository_workflows
 from release_ops.audit.first_party_deps import (
+    build_release_distributions,
     check_first_party_dependencies,
-    sync_first_party_dependencies,
+    dispatch_downstream_first_party_sync,
+    first_party_main_override_lines,
+    unpin_first_party_dependencies,
 )
 from release_ops.audit.no_typing_any import ratchet_repository, scan_repository
 from release_ops.audit.refactor_r1 import run_r1_cli
@@ -383,30 +386,66 @@ def _cmd_check_first_party_deps(args: argparse.Namespace) -> int:
     if not pyproject_path.is_file():
         print(f"No pyproject.toml at {pyproject_path}; skipping first-party dependency check.")
         return 0
-    violations = check_first_party_dependencies(pyproject_path)
+    violations = check_first_party_dependencies(
+        pyproject_path,
+        verify_upstream_release=bool(args.verify_upstream_release),
+    )
     for violation in violations:
         print(violation)
     if violations:
         print(
             f"OpenHCSDev first-party dependency policy failed: {len(violations)} violation(s). "
-            "Release any drifted upstream main branch to PyPI, then run `release-ops sync-first-party-deps`."
+            "Manual first-party version pins are forbidden in git; run `release-ops unpin-first-party-deps`."
         )
         return 1
-    print("All OpenHCSDev first-party dependencies use unpinned latest-main PyPI floors.")
+    print("All OpenHCSDev first-party dependencies are unpinned in git.")
     return 0
 
 
-def _cmd_sync_first_party_deps(args: argparse.Namespace) -> int:
+def _cmd_unpin_first_party_deps(args: argparse.Namespace) -> int:
     pyproject_path: Path = args.pyproject.resolve()
-    changes = sync_first_party_dependencies(pyproject_path)
-    if changes:
-        for change in changes:
-            print(change)
-        if args.refresh_lock:
-            _refresh_tracked_uv_lock_if_present(pyproject_path.parent)
-    else:
-        print("OpenHCSDev first-party dependency floors are already up to date.")
+    changes = unpin_first_party_dependencies(pyproject_path)
+    for change in changes:
+        print(change)
+    if changes and args.refresh_lock:
+        _refresh_tracked_uv_lock_if_present(pyproject_path.parent)
     return _cmd_check_first_party_deps(args)
+
+
+def _cmd_write_first_party_overrides(args: argparse.Namespace) -> int:
+    pyproject_path: Path = args.pyproject.resolve()
+    lines = first_party_main_override_lines(pyproject_path)
+    payload = "\n".join(lines) + ("\n" if lines else "")
+    if args.output:
+        out_path: Path = args.output.resolve()
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(payload, encoding="utf-8")
+    else:
+        sys.stdout.write(payload)
+    return 0
+
+
+def _cmd_build_release_distributions(args: argparse.Namespace) -> int:
+    stamped = build_release_distributions(
+        args.root.resolve(),
+        dist_directory=args.outdir.resolve() if args.outdir else Path(),
+        auto_release_upstream=not bool(args.no_auto_release_upstream),
+    )
+    for entry in stamped:
+        print(f"Stamped ephemeral release floor: {entry}")
+    return 0
+
+
+def _cmd_dispatch_first_party_sync(args: argparse.Namespace) -> int:
+    dispatched = dispatch_downstream_first_party_sync(
+        source_package=args.package,
+        release_tag=args.release_tag,
+    )
+    if dispatched:
+        print(f"Dispatched first-party-main-updated to: {', '.join(dispatched)}")
+    else:
+        print("No RELEASE_TOKEN configured; skipped cross-repo first-party-main-updated dispatch.")
+    return 0
 
 
 def _cmd_r1(args: argparse.Namespace) -> int:
@@ -958,18 +997,46 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_fp_check = sub.add_parser(
         "check-first-party-deps",
-        help="Enforce unpinned latest-main OpenHCSDev first-party dependency floors.",
+        help="Forbid manual OpenHCSDev version/SHA pins in pyproject.toml.",
     )
     p_fp_check.add_argument("--pyproject", type=Path, default=Path("pyproject.toml"))
+    p_fp_check.add_argument("--verify-upstream-release", action="store_true", default=False)
     p_fp_check.set_defaults(handler=_cmd_check_first_party_deps)
 
-    p_fp_sync = sub.add_parser(
-        "sync-first-party-deps",
-        help="Update all OpenHCSDev dependencies in pyproject.toml to unpinned latest-main PyPI floors.",
+    p_fp_unpin = sub.add_parser(
+        "unpin-first-party-deps",
+        aliases=["sync-first-party-deps"],
+        help="Strip all manual version specifiers from OpenHCSDev dependencies in pyproject.toml.",
     )
-    p_fp_sync.add_argument("--pyproject", type=Path, default=Path("pyproject.toml"))
-    p_fp_sync.add_argument("--no-uv-lock", dest="refresh_lock", action="store_false", default=True)
-    p_fp_sync.set_defaults(handler=_cmd_sync_first_party_deps)
+    p_fp_unpin.add_argument("--pyproject", type=Path, default=Path("pyproject.toml"))
+    p_fp_unpin.add_argument("--no-uv-lock", dest="refresh_lock", action="store_false", default=True)
+    p_fp_unpin.add_argument("--verify-upstream-release", action="store_true", default=False)
+    p_fp_unpin.set_defaults(handler=_cmd_unpin_first_party_deps)
+
+    p_fp_ov = sub.add_parser(
+        "write-first-party-overrides",
+        help="Write uv --override lines pointing all OpenHCSDev packages to live origin/main.",
+    )
+    p_fp_ov.add_argument("--pyproject", type=Path, default=Path("pyproject.toml"))
+    p_fp_ov.add_argument("--output", type=Path, default=None)
+    p_fp_ov.set_defaults(handler=_cmd_write_first_party_overrides)
+
+    p_build_rel = sub.add_parser(
+        "build-release-distributions",
+        help="Verify/auto-release upstream OpenHCSDev mains, ephemerally stamp PyPI floors, and build dist/*.",
+    )
+    p_build_rel.add_argument("--root", type=Path, default=Path("."))
+    p_build_rel.add_argument("--outdir", type=Path, default=None)
+    p_build_rel.add_argument("--no-auto-release-upstream", action="store_true", default=False)
+    p_build_rel.set_defaults(handler=_cmd_build_release_distributions)
+
+    p_disp = sub.add_parser(
+        "dispatch-first-party-sync",
+        help="Dispatch first-party-main-updated to downstream OpenHCSDev repositories.",
+    )
+    p_disp.add_argument("--package", default="")
+    p_disp.add_argument("--release-tag", default="")
+    p_disp.set_defaults(handler=_cmd_dispatch_first_party_sync)
 
     p_r1 = sub.add_parser("check-r1", help="Compare changed-file NRA R1 counts.")
     p_r1.add_argument("--root", type=Path, default=Path("."))

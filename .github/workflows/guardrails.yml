@@ -134,7 +134,12 @@ jobs:
                 install_targets+=("${local_projects[@]}")
               fi
               install_targets+=(".")
-              uv pip install --python "$GITHUB_WORKSPACE/.venv/bin/python" "${install_targets[@]}"
+              override_args=()
+              if [[ "${#local_projects[@]}" -eq 0 ]]; then
+                release-ops write-first-party-overrides --output "$RUNNER_TEMP/first-party-main.txt"
+                override_args=(--override "$RUNNER_TEMP/first-party-main.txt")
+              fi
+              uv pip install --python "$GITHUB_WORKSPACE/.venv/bin/python" "${override_args[@]}" "${install_targets[@]}"
             fi
             nra_src="$RUNNER_TEMP/nra-src"
             nra_rt="$RUNNER_TEMP/nra-rt"

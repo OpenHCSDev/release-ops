@@ -11,7 +11,7 @@
     "authority": [
       {
         "path": "src/release_ops/cli.py",
-        "sha256": "47aeffa69207de75dabfa8254740966b37d96cab76b348c3a494f1abaf3b33c2",
+        "sha256": "d22e81a2cef0a8b5e055524b8eb278c4ad1c3a20dd829daadf217a7305760176",
         "symbols": [
           "build_parser"
         ],

@@ -1,5 +1,5 @@
 name: "Build and Publish Pure-Python Package to PyPI"
-description: "Build sdist + wheel, validate wheel deployment hygiene, create GitHub Release, and publish via PyPI Trusted Publishing (preserving caller OIDC job_workflow_ref)"
+description: "Verify/auto-release upstream OpenHCSDev mains, ephemerally stamp PyPI floors, build sdist + wheel, validate hygiene, create GitHub Release, publish via Trusted Publishing, and dispatch downstream sync"
 
 inputs:
   release_tag:
@@ -8,6 +8,10 @@ inputs:
   github_token:
     description: "GitHub token with contents:write permission for creating the GitHub Release"
     required: true
+  release_token:
+    description: "Optional cross-repo token for auto-releasing unpublished upstream OpenHCSDev main branches and dispatching downstream syncs"
+    required: false
+    default: ""
 
 runs:
   using: "composite"
@@ -17,11 +21,13 @@ runs:
       run: |
         python -m pip install --quiet "${{ github.action_path }}/../../[dev]"
 
-    - name: Build sdist and wheel distributions
+    - name: Verify upstream OpenHCSDev mains, ephemerally stamp PyPI floors, and build sdist + wheel
       shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github_token }}
+        RELEASE_TOKEN: ${{ inputs.release_token }}
       run: |
-        rm -rf dist
-        python -m build
+        release-ops build-release-distributions --root .
 
     - name: Validate wheel deployment hygiene and package metadata
       shell: bash
@@ -48,3 +54,12 @@ runs:
       shell: bash
       run: |
         release-ops publish-oidc dist/*
+
+    - name: Dispatch first-party-main-updated to downstream OpenHCSDev repositories
+      shell: bash
+      env:
+        RELEASE_TOKEN: ${{ inputs.release_token }}
+      run: |
+        release-ops dispatch-first-party-sync \
+          --package "$GITHUB_REPOSITORY" \
+          --release-tag "${{ inputs.release_tag }}"
