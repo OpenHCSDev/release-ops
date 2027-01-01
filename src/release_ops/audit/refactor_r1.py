@@ -8,6 +8,7 @@ import json
 import subprocess
 import sys
 import tarfile
+import time
 from abc import ABC, abstractmethod
 from collections import Counter
 from collections.abc import Sequence
@@ -214,34 +215,6 @@ def discover_default_roots(repo: Path) -> tuple[str, ...]:
     return tuple(roots) if roots else ("src",)
 
 
-def run_compact_nra_analysis(
-    context: tuple[Path, ...],
-    reports: tuple[Path, ...],
-    *,
-    cache_root: Path,
-):
-    from nominal_refactor_advisor.analysis import (
-        AnalysisPathScope,
-        analyze_compact_roots_with_cache,
-    )
-    from nominal_refactor_advisor.detectors._record_checks import (
-        RedundantTypeCheckDetector,
-    )
-    from nominal_refactor_advisor.detectors._semantic_descent import (
-        UnmodeledRecordShapeDetector,
-    )
-
-    return analyze_compact_roots_with_cache(
-        context,
-        detector_types=(RedundantTypeCheckDetector, UnmodeledRecordShapeDetector),
-        report_scope=AnalysisPathScope(context, reports),
-        parse_workers=1,
-        cache_dir=cache_root / "parse",
-        analysis_cache_dir=cache_root / "analysis",
-        include_semantic_descent_graph=True,
-    )
-
-
 def scan_counts(
     snapshot: Path,
     roots: tuple[str, ...],
@@ -249,53 +222,34 @@ def scan_counts(
     *,
     cache_root: Path,
 ) -> tuple[R1Count, ...]:
-    from nominal_refactor_advisor.detectors._record_checks import RedundantTypeCheckDetector
-    from nominal_refactor_advisor.semantic_descent import (
-        PresentationProjectionKind,
-        ResolvedDescentCertificate,
-        SemanticAuthorityKind,
-    )
+    from nominal_refactor_advisor import ProgramGraph, evaluate_all_laws
 
-    context = tuple(snapshot / root for root in roots if (snapshot / root).exists())
-    dependency_context = snapshot / "external"
-    if dependency_context.exists():
-        context += (dependency_context,)
-    reports = tuple(snapshot / path for path in changed if (snapshot / path).is_file())
-    if not reports:
-        return ()
-    result = run_compact_nra_analysis(context, reports, cache_root=cache_root)
-    print(
-        f"R1 {snapshot.name}: NRA cache={result.cache_status.value}, "
-        f"projections={result.projection_count}, "
-        f"prepare={result.preparation_seconds:.3f}s, "
-        f"analysis={result.analysis_seconds:.3f}s",
-        file=sys.stderr,
+    resolved_snapshot = snapshot.resolve()
+    context = tuple(
+        resolved_snapshot / root for root in roots if (resolved_snapshot / root).exists()
     )
-    graph = result.semantic_descent_graph
-    if graph is None:
-        raise RuntimeError("NRA omitted the required schema/descent context")
+    dependency_context = resolved_snapshot / "external"
+    siblings = (
+        tuple(sorted(path for path in dependency_context.iterdir() if path.is_dir()))
+        if dependency_context.is_dir()
+        else ()
+    )
+    graph = ProgramGraph.build(
+        resolved_snapshot,
+        subtrees=context,
+        sibling_roots=siblings,
+        include_tests=False,
+        cache_dir=cache_root,
+    )
     counts: Counter[tuple[str, str]] = Counter()
     selected = set(changed)
-    redundant_id = RedundantTypeCheckDetector().detector_id
-    for finding in result.findings:
-        sites = finding.evidence[:1] if finding.detector_id == redundant_id else finding.evidence
-        for site in sites:
-            path = Path(site.file_path).relative_to(snapshot).as_posix()
-            if path in selected:
-                counts[finding.detector_id, path] += 1
-    for certificate in graph.missing_descent_certificates:
-        resolved = ResolvedDescentCertificate.from_graph(graph, certificate)
-        if resolved.projection.kind is not PresentationProjectionKind.MAPPING_READ:
+    for finding in evaluate_all_laws(graph):
+        loc_path = Path(finding.location.path).resolve()
+        if not loc_path.is_relative_to(resolved_snapshot):
             continue
-        if resolved.authority.kind is not SemanticAuthorityKind.DATACLASS_SCHEMA:
-            continue
-        path = (
-            Path(resolved.projection.location.file_path)
-            .relative_to(snapshot)
-            .as_posix()
-        )
-        if path in selected:
-            counts[resolved.projection.kind.value, path] += 1
+        rel_path = loc_path.relative_to(resolved_snapshot).as_posix()
+        if rel_path in selected:
+            counts[finding.pattern_id, rel_path] += 1
     return tuple(
         R1Count(check, path, count) for (check, path), count in sorted(counts.items())
     )
@@ -333,31 +287,34 @@ def compare_r1(
     if not SourceRevision(repo, resolved_head).surviving_paths(changed):
         return R1EmptyReportScope(resolved_base, resolved_head, changed)
 
-    from nominal_refactor_advisor.deadline import ScanDeadline, ScanDeadlineExceeded, enforce_scan_deadline
-
+    started = time.monotonic()
     scratch_root.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix="r1-", dir=scratch_root) as temporary:
         work = Path(temporary)
         snapshot = work / "source"
         snapshot.mkdir()
         results: list[tuple[R1Count, ...]] = []
-        try:
-            with enforce_scan_deadline(ScanDeadline.start(budget_seconds)):
-                for revision in (resolved_base, resolved_head):
-                    StagedSourceRevision(repo, revision).materialize(snapshot, active_roots)
-                    try:
-                        results.append(
-                            scan_counts(
-                                snapshot,
-                                active_roots,
-                                changed,
-                                cache_root=work / "nra",
-                            )
-                        )
-                    finally:
-                        gc.collect()
-        except ScanDeadlineExceeded as exc:
-            raise TimeoutError(str(exc)) from exc
+        for revision in (resolved_base, resolved_head):
+            if time.monotonic() - started > budget_seconds:
+                raise TimeoutError(
+                    f"NRA R1 scan exceeded budget of {budget_seconds:g}s"
+                )
+            StagedSourceRevision(repo, revision).materialize(snapshot, active_roots)
+            try:
+                results.append(
+                    scan_counts(
+                        snapshot,
+                        active_roots,
+                        changed,
+                        cache_root=work / "nra",
+                    )
+                )
+            finally:
+                gc.collect()
+        if time.monotonic() - started > budget_seconds:
+            raise TimeoutError(
+                f"NRA R1 scan exceeded budget of {budget_seconds:g}s"
+            )
         return R1Comparison(resolved_base, resolved_head, changed, results[0], results[1])
 
 

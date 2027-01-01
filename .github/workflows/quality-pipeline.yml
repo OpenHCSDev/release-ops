@@ -254,12 +254,14 @@ jobs:
             fi
             nra_src="$RUNNER_TEMP/nra-src"
             nra_rt="$RUNNER_TEMP/nra-rt"
-            git clone --quiet --depth 1 --branch main https://github.com/OpenHCSDev/NominalRefactorAdvisor.git "$nra_src"
-            uvx --python "$(command -v python)" --from "$nra_src" nra install "$nra_src" \
-              --revision "$(git -C "$nra_src" rev-parse HEAD)" \
-              --python "$(command -v python)" \
-              --home "$nra_rt" --bin-dir "$nra_rt/bin" \
-              --cache-home "$nra_rt/cache"
+            nra_branch="main"
+            if git ls-remote --exit-code --heads https://github.com/OpenHCSDev/NominalRefactorAdvisor.git salvage/clean-core >/dev/null 2>&1; then
+              nra_branch="salvage/clean-core"
+            fi
+            git clone --quiet --depth 1 --branch "$nra_branch" https://github.com/OpenHCSDev/NominalRefactorAdvisor.git "$nra_src"
+            uv venv --python "$(command -v python)" "$nra_rt"
+            release-ops write-first-party-overrides --pyproject "$nra_src/pyproject.toml" --output "$RUNNER_TEMP/nra-first-party.txt"
+            uv pip install --python "$nra_rt/bin/python" --override "$RUNNER_TEMP/nra-first-party.txt" "$nra_src"
             if [[ -d "$GITHUB_WORKSPACE/.venv" ]]; then
               export VIRTUAL_ENV="$GITHUB_WORKSPACE/.venv"
             fi
@@ -299,7 +301,11 @@ jobs:
           else
             spec="git+https://github.com/OpenHCSDev/release-ops@${effective_ref}"
           fi
-          nra_spec="git+https://github.com/OpenHCSDev/NominalRefactorAdvisor@main"
+          nra_branch="main"
+          if git ls-remote --exit-code --heads https://github.com/OpenHCSDev/NominalRefactorAdvisor.git salvage/clean-core >/dev/null 2>&1; then
+            nra_branch="salvage/clean-core"
+          fi
+          nra_spec="git+https://github.com/OpenHCSDev/NominalRefactorAdvisor@${nra_branch}"
           if [[ -d ".github/tests" ]]; then
             uv run --no-project --python 3.12 \
               --with pytest --with pyyaml --with "$spec" --with "$nra_spec" \

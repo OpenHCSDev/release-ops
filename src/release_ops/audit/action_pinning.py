@@ -42,7 +42,7 @@ def _check_steps_budget(
 
 
 FIRST_PARTY_PINNED_GIT_URL = re.compile(
-    r"github\.com/OpenHCSDev/[A-Za-z0-9_.-]+(?:\.git)?@(?!main\b)[0-9a-fA-FvV][0-9A-Za-z_.-]*"
+    r"github\.com/OpenHCSDev/[A-Za-z0-9_.-]+(?:\.git)?@(?!main\b|salvage/clean-core\b)[0-9a-fA-FvV][0-9A-Za-z_./-]*"
 )
 
 
