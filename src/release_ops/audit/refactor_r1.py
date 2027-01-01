@@ -4,14 +4,22 @@ import gc
 """Changed-file R1 ratchet using NominalRefactorAdvisor declarations and certificates."""
 
 import argparse
+from contextlib import contextmanager
 import json
+import os
 import subprocess
 import sys
 import tarfile
 import time
 from abc import ABC, abstractmethod
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+
+from release_ops.audit.first_party_deps import (
+    FIRST_PARTY_REPOSITORIES,
+    collect_declared_first_party_requirements,
+    resolve_live_canonical_branch,
+)
 from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -265,6 +273,66 @@ def scan_counts(
     )
 
 
+@contextmanager
+def _first_party_ast_virtual_env(repo: Path, work: Path) -> Iterator[None]:
+    """Materialize declared OpenHCSDev first-party AST sources via ``.pth`` when ``VIRTUAL_ENV`` and ``external/`` are absent."""
+    existing_venv = os.environ.get("VIRTUAL_ENV", "").strip()
+    pyproject_path = repo / "pyproject.toml"
+    if existing_venv or (repo / "external").is_dir() or not pyproject_path.is_file():
+        yield
+        return
+
+    declared = sorted(
+        {
+            req.canonical_name
+            for req in collect_declared_first_party_requirements(pyproject_path)
+            if req.canonical_name in FIRST_PARTY_REPOSITORIES
+        }
+    )
+    if not declared:
+        yield
+        return
+
+    fp_venv = work / "fp_ast_venv"
+    sp_dir = fp_venv / "lib" / "python3" / "site-packages"
+    srcs_dir = work / "fp_ast_srcs"
+    sp_dir.mkdir(parents=True, exist_ok=True)
+    srcs_dir.mkdir(parents=True, exist_ok=True)
+    pth_lines: list[str] = []
+    for pkg in declared:
+        gh_repo = FIRST_PARTY_REPOSITORIES[pkg]
+        branch = resolve_live_canonical_branch(gh_repo)
+        dest = srcs_dir / str(pkg)
+        proc = subprocess.run(
+            (
+                "git",
+                "clone",
+                "--quiet",
+                "--depth",
+                "1",
+                "--branch",
+                branch,
+                f"https://github.com/{gh_repo}.git",
+                str(dest),
+            ),
+            check=False,
+        )
+        if proc.returncode == 0 and dest.is_dir():
+            src_sub = dest / "src"
+            pth_lines.append(str(src_sub if src_sub.is_dir() else dest))
+
+    if not pth_lines:
+        yield
+        return
+
+    (sp_dir / "first_party_ast.pth").write_text("\n".join(pth_lines) + "\n", encoding="utf-8")
+    os.environ["VIRTUAL_ENV"] = str(fp_venv)
+    try:
+        yield
+    finally:
+        os.environ.pop("VIRTUAL_ENV", None)
+
+
 def compare_r1(
     repo: Path,
     base: str,
@@ -304,23 +372,24 @@ def compare_r1(
         snapshot = work / "source"
         snapshot.mkdir()
         results: list[tuple[R1Count, ...]] = []
-        for revision in (resolved_base, resolved_head):
-            if time.monotonic() - started > budget_seconds:
-                raise TimeoutError(
-                    f"NRA R1 scan exceeded budget of {budget_seconds:g}s"
-                )
-            StagedSourceRevision(repo, revision).materialize(snapshot, active_roots)
-            try:
-                results.append(
-                    scan_counts(
-                        snapshot,
-                        active_roots,
-                        changed,
-                        cache_root=work / "nra",
+        with _first_party_ast_virtual_env(repo, work):
+            for revision in (resolved_base, resolved_head):
+                if time.monotonic() - started > budget_seconds:
+                    raise TimeoutError(
+                        f"NRA R1 scan exceeded budget of {budget_seconds:g}s"
                     )
-                )
-            finally:
-                gc.collect()
+                StagedSourceRevision(repo, revision).materialize(snapshot, active_roots)
+                try:
+                    results.append(
+                        scan_counts(
+                            snapshot,
+                            active_roots,
+                            changed,
+                            cache_root=work / "nra",
+                        )
+                    )
+                finally:
+                    gc.collect()
         if time.monotonic() - started > budget_seconds:
             raise TimeoutError(
                 f"NRA R1 scan exceeded budget of {budget_seconds:g}s"
