@@ -8,8 +8,9 @@ import math
 import re
 import subprocess
 import time
+import tomllib
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from pathlib import Path
@@ -699,15 +700,10 @@ def validate_local_floors(
         if candidate_name not in root_requirements:
             continue
         req = root_requirements[candidate_name]
-        compat = CandidateRequirementCompatibility(req, candidate)
-        if any(spec.operator != ">=" for spec in req.specifier) or len(req.specifier) != 1:
+        if req.specifier or req.url:
             errors.append(
-                f"{inventory.root_project.name} requirement {req} pins or caps first-party package "
-                f"{candidate.name}; declare open floor {candidate.name}>={candidate.version}"
-            )
-        elif compat.accepts_candidate and not compat.requires_candidate_floor:
-            errors.append(
-                f"{inventory.root_project.name} requirement {req} does not require floor {candidate.name}>={candidate.version}"
+                f"{inventory.root_project.name} requirement {req} manually pins or caps first-party package "
+                f"{candidate.name}; declare unpinned {candidate.name} in git"
             )
 
     for project in inventory.projects:
@@ -758,26 +754,74 @@ class FirstPartyRequirement:
     def name(self) -> NormalizedName:
         return canonicalize_name(self.requirement.name)
 
+    def _formatted_marker(self) -> str:
+        req = self.requirement
+        if ";" in self.declared:
+            raw_marker = self.declared.split(";", 1)[1].strip().replace('"', "'")
+            return f"; {raw_marker}"
+        if req.marker:
+            return "; " + str(req.marker).replace('"', "'")
+        return ""
+
+    def unpinned(self) -> str:
+        req = self.requirement
+        extras = f"[{','.join(sorted(req.extras))}]" if req.extras else ""
+        return f"{req.name}{extras}{self._formatted_marker()}"
+
     def pinned(self, version: str) -> str:
         req = self.requirement
         extras = f"[{','.join(sorted(req.extras))}]" if req.extras else ""
-        marker = f"; {req.marker}" if req.marker else ""
-        return f"{req.name}{extras}>={version}{marker}"
+        return f"{req.name}{extras}>={version}{self._formatted_marker()}"
+
+
+def _collect_pyproject_requirements(
+    pyproject_path: Path,
+    package_names: Collection[NormalizedName],
+) -> tuple[FirstPartyRequirement, ...]:
+    targets = {canonicalize_name(pkg) for pkg in package_names}
+    if not targets or not pyproject_path.is_file():
+        return ()
+    empty_map = BoundaryMap({})
+    raw_doc = BoundaryMap.from_toml(pyproject_path)
+    build_sys = raw_doc.optional_map("build-system") or empty_map
+    proj = raw_doc.optional_map("project") or empty_map
+    opt_deps = proj.optional_map("optional-dependencies") or empty_map
+    raw_strings: list[str] = [
+        *build_sys.optional_str_tuple("requires"),
+        *proj.optional_str_tuple("dependencies"),
+        *(
+            item
+            for group_name in opt_deps.keys()
+            for item in opt_deps.optional_str_tuple(group_name)
+        ),
+    ]
+    matched: list[FirstPartyRequirement] = []
+    for raw_item in raw_strings:
+        cleaned = raw_item.strip()
+        if not cleaned:
+            continue
+        parsed = Requirement(cleaned)
+        if not parsed.url and canonicalize_name(parsed.name) in targets:
+            matched.append(FirstPartyRequirement(cleaned))
+    return tuple(matched)
+
+
+def _replace_quoted_pyproject_literal(
+    text: str,
+    old_value: str,
+    new_value: str,
+    pyproject_path: Path,
+) -> str:
+    for quote_char in ('"', "'"):
+        old_token = f"{quote_char}{old_value}{quote_char}"
+        if old_token in text:
+            return text.replace(old_token, f"{quote_char}{new_value}{quote_char}", 1)
+    raise ValueError(f"Could not locate quoted requirement {old_value!r} in {pyproject_path}.")
 
 
 def release_project_first_party(pyproject_path: Path) -> tuple[FirstPartyRequirement, ...]:
     local = {project.canonical_name for project in discover_local_projects(pyproject_path.parent)}
-    if not local:
-        return ()
-    dependencies = read_project_metadata(pyproject_path).dependencies
-    raw_doc = BoundaryMap.from_toml(pyproject_path)
-    declared_list = raw_doc.require_map("project").optional_str_tuple("dependencies")
-    del dependencies
-    return tuple(
-        FirstPartyRequirement(declared)
-        for declared in declared_list
-        if canonicalize_name(Requirement(declared).name) in local
-    )
+    return _collect_pyproject_requirements(pyproject_path, local)
 
 
 def release_project_resolve(pyproject_path: Path) -> dict[str, str]:
@@ -800,14 +844,48 @@ def release_project_resolve(pyproject_path: Path) -> dict[str, str]:
 def release_project_apply(pyproject_path: Path, pins: Mapping[str, str]) -> None:
     if not pins:
         return
-    text = pyproject_path.read_text(encoding="utf-8")
-    first_party = release_project_first_party(pyproject_path)
-    unpinned = sorted({str(dep.name) for dep in first_party} - set(pins))
-    if unpinned:
-        raise KeyError(f"No release pin for first-party dependencies: {unpinned}")
-    for dependency in first_party:
-        declared = f'"{dependency.declared}"'
-        if text.count(declared) != 1:
-            raise ValueError(f"{declared} must appear exactly once in {pyproject_path}.")
-        text = text.replace(declared, f'"{dependency.pinned(pins[str(dependency.name)])}"')
-    pyproject_path.write_text(text, encoding="utf-8")
+    normalized_pins = {canonicalize_name(pkg): str(ver) for pkg, ver in pins.items()}
+    local_names = {project.canonical_name for project in discover_local_projects(pyproject_path.parent)}
+    missing_local = sorted(str(pkg) for pkg in local_names if pkg not in normalized_pins)
+    if missing_local:
+        raise KeyError(f"No release pin for first-party dependencies: {missing_local}")
+    matched = _collect_pyproject_requirements(pyproject_path, set(normalized_pins))
+    original_text = pyproject_path.read_text(encoding="utf-8")
+    updated_text = original_text
+    for dependency in matched:
+        rewritten = dependency.pinned(normalized_pins[dependency.name])
+        if rewritten != dependency.declared:
+            updated_text = _replace_quoted_pyproject_literal(
+                updated_text,
+                dependency.declared,
+                rewritten,
+                pyproject_path,
+            )
+    if updated_text != original_text:
+        tomllib.loads(updated_text)
+        pyproject_path.write_text(updated_text, encoding="utf-8")
+
+
+def unpin_project_requirements(
+    pyproject_path: Path,
+    package_names: Collection[NormalizedName],
+) -> bool:
+    matched = _collect_pyproject_requirements(pyproject_path, package_names)
+    if not matched:
+        return False
+    original_text = pyproject_path.read_text(encoding="utf-8")
+    updated_text = original_text
+    for dependency in matched:
+        rewritten = dependency.unpinned()
+        if rewritten != dependency.declared:
+            updated_text = _replace_quoted_pyproject_literal(
+                updated_text,
+                dependency.declared,
+                rewritten,
+                pyproject_path,
+            )
+    if updated_text == original_text:
+        return False
+    tomllib.loads(updated_text)
+    pyproject_path.write_text(updated_text, encoding="utf-8")
+    return True

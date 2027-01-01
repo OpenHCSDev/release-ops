@@ -126,11 +126,18 @@ def test_first_party_floor_validation_and_pin_apply(tmp_path: Path) -> None:
     )
     root_pyproject = tmp_path / "pyproject.toml"
     root_pyproject.write_text(
-        '[project]\nname = "host-app"\nversion = "1.0.0"\ndependencies = [\n    "leaf-pkg>=0.4.2",\n    "PyYAML>=6.0",\n]\n',
+        '[build-system]\nrequires = ["hatchling", "leaf-pkg"]\nbuild-backend = "hatchling.build"\n\n'
+        '[project]\nname = "host-app"\nversion = "1.0.0"\ndependencies = [\n'
+        '    "leaf-pkg; platform_system != \'Darwin\'",\n    "PyYAML>=6.0",\n]\n\n'
+        '[project.optional-dependencies]\nextra = ["leaf-pkg[viz]"]\n',
         encoding="utf-8",
     )
     assert validate_local_floors(tmp_path) == ()
     pins = release_project_resolve(root_pyproject)
     assert pins == {"leaf-pkg": "0.4.2"}
     release_project_apply(root_pyproject, pins)
-    assert '"leaf-pkg>=0.4.2"' in root_pyproject.read_text(encoding="utf-8")
+    rendered = root_pyproject.read_text(encoding="utf-8")
+    assert '"leaf-pkg>=0.4.2"' in rendered
+    assert '"leaf-pkg>=0.4.2; platform_system != \'Darwin\'"' in rendered
+    assert '"leaf-pkg[viz]>=0.4.2"' in rendered
+    assert len(validate_local_floors(tmp_path)) == 1

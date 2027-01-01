@@ -44,7 +44,7 @@
     "authority": [
       {
         "path": "src/release_ops/__init__.py",
-        "sha256": "3c737c7123f0d65db6cec7e592d31b63a2cb4f0b9a7ced6508768531e107476d",
+        "sha256": "da8f64462f5f1e400e42ab615f6cf690cd0d8072e3543b38e0e0b380b0de8f23",
         "role": "Defines package scope and version authority projected by zero-copy Sphinx build-docs."
       }
     ],
