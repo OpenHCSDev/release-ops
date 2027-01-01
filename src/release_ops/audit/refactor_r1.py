@@ -104,6 +104,11 @@ class SourceRevision:
                 if process.poll() is None:
                     process.kill()
                 process.wait()
+        if git(self.repo, "ls-tree", self.revision, "--", "pyproject.toml"):
+            pyproject_bytes = git(self.repo, "show", f"{self.revision}:pyproject.toml")
+            pyproject_dest = destination / "pyproject.toml"
+            if not pyproject_dest.is_file() or pyproject_dest.read_bytes() != pyproject_bytes:
+                pyproject_dest.write_bytes(pyproject_bytes)
         for entry in git(self.repo, "ls-tree", "-r", "-z", self.revision).split(b"\0"):
             if not entry:
                 continue
@@ -129,6 +134,11 @@ class StagedSourceRevision(SourceRevision):
         for path in destination.rglob("*.py"):
             if path not in retained:
                 path.unlink()
+        pyproject_dest = destination / "pyproject.toml"
+        if pyproject_dest.is_file() and not git(
+            self.repo, "ls-tree", self.revision, "--", "pyproject.toml"
+        ):
+            pyproject_dest.unlink()
         return members
 
 

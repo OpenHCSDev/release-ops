@@ -1,188 +1,188 @@
 [
   {
-    "path": "README.md",
-    "source_sha256": "7f9887d41404110dcfd7326162ef08553255536ee3b90d88d589d2e030d4c18a",
     "audience": [
       "OpenHCSDev maintainers",
       "package integrators"
     ],
-    "user_need": "Survey all CLI commands, composite actions, and reusable workflows shipped by release-ops.",
-    "diataxis": "reference",
     "authority": [
       {
         "path": "src/release_ops/cli.py",
+        "role": "Declares the complete top-level CLI subcommand parser and subcommand names listed in README.md.",
         "sha256": "d22e81a2cef0a8b5e055524b8eb278c4ad1c3a20dd829daadf217a7305760176",
         "symbols": [
           "build_parser"
-        ],
-        "role": "Declares the complete top-level CLI subcommand parser and subcommand names listed in README.md."
+        ]
       },
       {
         "path": "src/release_ops/versioning.py",
+        "role": "Owns discover_project_identity called by the README quick verification snippet.",
         "sha256": "f06242c5590030898b4fb82bd08c52c9c652c11232d50f9cc7a64b5da6b9a7e0",
         "symbols": [
           "discover_project_identity"
-        ],
-        "role": "Owns discover_project_identity called by the README quick verification snippet."
+        ]
       }
     ],
-    "findings": [],
+    "diataxis": "reference",
     "disposition": "keep",
+    "findings": [],
+    "path": "README.md",
+    "source_sha256": "7f9887d41404110dcfd7326162ef08553255536ee3b90d88d589d2e030d4c18a",
+    "user_need": "Survey all CLI commands, composite actions, and reusable workflows shipped by release-ops.",
     "validation": [
       "release-ops validate-docs --require-audit --require-quadrants"
     ]
   },
   {
-    "path": "docs/source/index.rst",
-    "source_sha256": "c54958b4b4a9a46ae5816173caf4ba4a215a17a6fb6e44e9037a3301761d1dea",
     "audience": [
       "OpenHCSDev maintainers",
       "contributors"
     ],
-    "user_need": "Navigate directly to the tutorial, how-to, explanation, or reference quadrant.",
-    "diataxis": "explanation",
     "authority": [
       {
         "path": "src/release_ops/__init__.py",
-        "sha256": "9446b53ae27fd809a815ae14dba4cb4dc6ba0343bf5044eff60b42a11047a7ea",
-        "role": "Defines package scope and version authority projected by zero-copy Sphinx build-docs."
+        "role": "Defines package scope and version authority projected by zero-copy Sphinx build-docs.",
+        "sha256": "dcef7e3f88d253caef030e056b1eae71a69ecd545237fa91546e96a58a47ee3d"
       }
     ],
-    "findings": [],
+    "diataxis": "explanation",
     "disposition": "keep",
+    "findings": [],
+    "path": "docs/source/index.rst",
+    "source_sha256": "c54958b4b4a9a46ae5816173caf4ba4a215a17a6fb6e44e9037a3301761d1dea",
+    "user_need": "Navigate directly to the tutorial, how-to, explanation, or reference quadrant.",
     "validation": [
       "sphinx-build -E -W --keep-going"
     ]
   },
   {
-    "path": "docs/source/tutorials/first_project.rst",
-    "source_sha256": "3124a5a2da0177fc00019deeaf344fbc0635586faf0d63f2d914b1956ac6c0d5",
     "audience": [
       "new OpenHCSDev contributors"
     ],
-    "user_need": "Run the end-to-end local verification loop on a package checkout.",
-    "diataxis": "tutorial",
     "authority": [
       {
         "path": "src/release_ops/audit/no_typing_any.py",
+        "role": "Implements scan_repository exercised in Step 1 of the tutorial.",
         "sha256": "a096a7f84c59170358eb7fa9302212160d81aeae9f01cfcfe4026ff18d239e56",
         "symbols": [
           "scan_repository"
-        ],
-        "role": "Implements scan_repository exercised in Step 1 of the tutorial."
+        ]
       },
       {
         "path": "src/release_ops/audit/test_slop.py",
+        "role": "Implements scan_test_slop exercised in Step 1 of the tutorial.",
         "sha256": "31d8ca78d87988207e3931c8ec3fbc2825faa4e8b091bd13af4c45e1a1c86430",
         "symbols": [
           "scan_test_slop"
-        ],
-        "role": "Implements scan_test_slop exercised in Step 1 of the tutorial."
+        ]
       }
     ],
-    "findings": [],
+    "diataxis": "tutorial",
     "disposition": "keep",
+    "findings": [],
+    "path": "docs/source/tutorials/first_project.rst",
+    "source_sha256": "3124a5a2da0177fc00019deeaf344fbc0635586faf0d63f2d914b1956ac6c0d5",
+    "user_need": "Run the end-to-end local verification loop on a package checkout.",
     "validation": [
       "release-ops validate-docs --require-audit --require-quadrants"
     ]
   },
   {
-    "path": "docs/source/how_to/wire_workflows.rst",
-    "source_sha256": "8a9146b94bc2ee6e33d7fb9a23cc64f346e951ffdfabf072e847389fb407ac91",
     "audience": [
       "repository maintainers"
     ],
-    "user_need": "Configure pyproject.toml tables and immutable reusable workflow calls.",
-    "diataxis": "how-to",
     "authority": [
       {
         "path": "src/release_ops/harness.py",
+        "role": "Owns InstalledSmokeConfig.resolve shown in the wheel-installed smoke how-to example.",
         "sha256": "22ecec52f38a2576a445da801e6079e7023f1f3a79eac84f891065880d50da66",
         "symbols": [
           "InstalledSmokeConfig"
-        ],
-        "role": "Owns InstalledSmokeConfig.resolve shown in the wheel-installed smoke how-to example."
+        ]
       },
       {
         "path": "src/release_ops/audit/action_pinning.py",
+        "role": "Enforces 40-char immutable SHA pins across caller workflows.",
         "sha256": "259d28c84663ceb58692a3740075d5925e34494abd69f18b08d4c2c4162e2c25",
         "symbols": [
           "check_repository_workflows"
-        ],
-        "role": "Enforces 40-char immutable SHA pins across caller workflows."
+        ]
       }
     ],
-    "findings": [],
+    "diataxis": "how-to",
     "disposition": "keep",
+    "findings": [],
+    "path": "docs/source/how_to/wire_workflows.rst",
+    "source_sha256": "8a9146b94bc2ee6e33d7fb9a23cc64f346e951ffdfabf072e847389fb407ac91",
+    "user_need": "Configure pyproject.toml tables and immutable reusable workflow calls.",
     "validation": [
       "release-ops check-action-pins",
       "release-ops validate-docs"
     ]
   },
   {
-    "path": "docs/source/explanation/architecture.rst",
-    "source_sha256": "e4766242e600f0f9615c15de789c6257e4e010b5dbfe2db4b63f909cd66a3573",
     "audience": [
       "OpenHCSDev architects",
       "maintainers"
     ],
-    "user_need": "Understand why CI workflows delegate to one wheel-proven Python CLI.",
-    "diataxis": "explanation",
     "authority": [
       {
         "path": "src/release_ops/installed_tests.py",
+        "role": "Strips checkout paths from sys.path and PYTHONPATH before invoking pytest.",
         "sha256": "031bd91425e24b15db24f76bef147b4d849f648b779f79e810a12ff6bf82feb3",
         "symbols": [
           "run_installed_pytest"
-        ],
-        "role": "Strips checkout paths from sys.path and PYTHONPATH before invoking pytest."
+        ]
       },
       {
         "path": "src/release_ops/cli.py",
+        "role": "Single CLI entry point shared by local worktree verification and GitHub Actions workflows.",
         "sha256": "a70f1f5ae44b21d9705e40f70e528835662dbed403f195726e36ae8c1d1cee00",
         "symbols": [
           "main"
-        ],
-        "role": "Single CLI entry point shared by local worktree verification and GitHub Actions workflows."
+        ]
       }
     ],
-    "findings": [],
+    "diataxis": "explanation",
     "disposition": "keep",
+    "findings": [],
+    "path": "docs/source/explanation/architecture.rst",
+    "source_sha256": "e4766242e600f0f9615c15de789c6257e4e010b5dbfe2db4b63f909cd66a3573",
+    "user_need": "Understand why CI workflows delegate to one wheel-proven Python CLI.",
     "validation": [
       "release-ops validate-docs"
     ]
   },
   {
-    "path": "docs/source/reference/cli_and_config.rst",
-    "source_sha256": "97706e6e26bd2737dedeee4e481bb27adba8070d754c9749a72fb3bd689ca53d",
     "audience": [
       "package maintainers",
       "CI engineers"
     ],
-    "user_need": "Look up exact dataclass fields for test-slop, smoke harness, docs audit, and website tables.",
-    "diataxis": "reference",
     "authority": [
       {
         "path": "src/release_ops/sphinx_ext.py",
+        "role": "Projects live dataclass field tables into the reference page at Sphinx build time.",
         "sha256": "bd843a1cf72fcca0bb55b8b617c6b54d2337516f292d478b51855b1dcc5195a9",
         "symbols": [
           "render_dataclass_fields_rst"
-        ],
-        "role": "Projects live dataclass field tables into the reference page at Sphinx build time."
+        ]
       },
       {
         "path": "src/release_ops/android/spec.py",
+        "role": "Declares Android packaging and DeclaredFormGenLaunch configuration records projected into the reference page.",
         "sha256": "227735659395c763ab0fa06fb315b805fd48a44f9b1aad238f374c0f03533abb",
         "symbols": [
           "AndroidProjectSpec",
           "CustomEntrypointLaunch",
           "DeclaredFormGenLaunch"
-        ],
-        "role": "Declares Android packaging and DeclaredFormGenLaunch configuration records projected into the reference page."
+        ]
       }
     ],
-    "findings": [],
+    "diataxis": "reference",
     "disposition": "keep",
+    "findings": [],
+    "path": "docs/source/reference/cli_and_config.rst",
+    "source_sha256": "97706e6e26bd2737dedeee4e481bb27adba8070d754c9749a72fb3bd689ca53d",
+    "user_need": "Look up exact dataclass fields for test-slop, smoke harness, docs audit, and website tables.",
     "validation": [
       "sphinx-build -E -W --keep-going"
     ]
