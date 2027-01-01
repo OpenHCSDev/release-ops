@@ -46,6 +46,7 @@ class SlopAuditPolicy:
     forbid_colocated: bool = False
     invariants_subdirs: tuple[str, ...] = DEFAULT_INVARIANTS_SUBDIRS
     pinning_allowed_subdirs: tuple[str, ...] = DEFAULT_PINNING_ALLOWED_SUBDIRS
+    foreign_driver_fakes: tuple[str, ...] = ()
     strict_by_default: bool = False
 
     @classmethod
@@ -74,6 +75,10 @@ class SlopAuditPolicy:
             forbid_colocated=cfg.optional_bool("forbid_colocated", default=False),
             invariants_subdirs=invariants,
             pinning_allowed_subdirs=pinning,
+            foreign_driver_fakes=tuple(
+                Path(item).as_posix()
+                for item in cfg.optional_str_tuple("foreign_driver_fakes", non_empty_items=True)
+            ),
             strict_by_default=cfg.optional_bool("strict_by_default", default=False),
         )
 
@@ -147,7 +152,8 @@ class _TestSlopAstVisitor(ast.NodeVisitor):
         self._path = relative_path
         self._subdir = _tests_subdir(relative_path)
         self._policy = policy
-        self._strict = strict
+        self._is_foreign_driver_fake = relative_path.as_posix() in policy.foreign_driver_fakes
+        self._enforces_strict_runtime = strict and not self._is_foreign_driver_fake
         self._has_read_text = has_read_text
         self._in_dict_literal = False
         self.violations: list[SlopAuditViolation] = []
@@ -222,7 +228,7 @@ class _TestSlopAstVisitor(ast.NodeVisitor):
                 "TEST-SLOP-2",
                 f"Mock symbol {node.id!r} is forbidden.",
             )
-        elif self._strict and node.id == "SimpleNamespace":
+        elif self._enforces_strict_runtime and node.id == "SimpleNamespace":
             self._add(
                 node.lineno,
                 "TEST-SLOP-6",
@@ -231,7 +237,9 @@ class _TestSlopAstVisitor(ast.NodeVisitor):
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         bare = node.name.lstrip("_")
-        if bare.startswith(FAKE_AFFIXES) or bare.endswith(FAKE_AFFIXES):
+        if not self._is_foreign_driver_fake and (
+            bare.startswith(FAKE_AFFIXES) or bare.endswith(FAKE_AFFIXES)
+        ):
             self._add(
                 node.lineno,
                 "TEST-SLOP-3",
@@ -264,7 +272,7 @@ class _TestSlopAstVisitor(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
-        if self._strict and _is_monkeypatch_mutation(node):
+        if self._enforces_strict_runtime and _is_monkeypatch_mutation(node):
             self._add(
                 node.lineno,
                 "TEST-SLOP-6",
