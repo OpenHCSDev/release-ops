@@ -172,42 +172,6 @@ jobs:
               root_args+=(--source-root "$root")
             fi
           done
-          if [[ -f pyproject.toml && ! -d external ]]; then
-            fp_venv="$RUNNER_TEMP/r1-fp-venv"
-            fp_srcs="$RUNNER_TEMP/r1-fp-srcs"
-            uv venv --python 3.12 "$fp_venv"
-            mkdir -p "$fp_srcs"
-            uv run --no-project --python 3.12 --with "$spec" python - "$fp_venv" "$fp_srcs" << 'FP_EOF'
-          import subprocess, sys
-          from pathlib import Path
-          from release_ops.audit.first_party_deps import (
-              FIRST_PARTY_REPOSITORIES,
-              collect_declared_first_party_requirements,
-              resolve_live_canonical_branch,
-          )
-          venv_dir, srcs_dir = Path(sys.argv[1]), Path(sys.argv[2])
-          sp_dirs = sorted(venv_dir.glob("lib/python*/site-packages"))
-          declared = sorted({
-              r.canonical_name
-              for r in collect_declared_first_party_requirements(Path("pyproject.toml"))
-              if r.canonical_name in FIRST_PARTY_REPOSITORIES
-          })
-          pth_lines: list[str] = []
-          for pkg in declared:
-              gh_repo = FIRST_PARTY_REPOSITORIES[pkg]
-              branch = resolve_live_canonical_branch(gh_repo)
-              dest = srcs_dir / str(pkg)
-              subprocess.run(
-                  ["git", "clone", "--quiet", "--depth", "1", "--branch", branch, f"https://github.com/{gh_repo}.git", str(dest)],
-                  check=True,
-              )
-              src_sub = dest / "src"
-              pth_lines.append(str(src_sub if src_sub.is_dir() else dest))
-          if sp_dirs and pth_lines:
-              (sp_dirs[0] / "first_party_ast.pth").write_text("\n".join(pth_lines) + "\n", encoding="utf-8")
-          FP_EOF
-            export VIRTUAL_ENV="$fp_venv"
-          fi
           uv run --no-project --python 3.12 \
             --with "$spec" --with "$nra_spec" \
             release-ops check-r1 \
