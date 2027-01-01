@@ -347,3 +347,47 @@ def test_reusable_workflows_forbid_caller_workflow_sha() -> None:
         if "workflow_sha" in wf_path.read_text(encoding="utf-8").lower()
     ]
     assert offenders == []
+
+
+def test_foreign_driver_fakes_policy_scopes_hardware_doubles_only(tmp_path: Path) -> None:
+    (tmp_path / "pyproject.toml").write_text(
+        """[project]
+name = "demo-gpu"
+version = "0.1.0"
+
+[tool.release-ops.test-slop]
+strict_by_default = true
+foreign_driver_fakes = ["tests/fakes.py"]
+""",
+        encoding="utf-8",
+    )
+    tests_dir = tmp_path / "tests"
+    tests_dir.mkdir()
+    (tests_dir / "fakes.py").write_text(
+        "from types import SimpleNamespace\n\nclass FakeCupy:\n    cuda = SimpleNamespace(id=0)\n",
+        encoding="utf-8",
+    )
+    (tests_dir / "test_real.py").write_text(
+        "def test_ok() -> None:\n    assert 1 + 1 == 2\n",
+        encoding="utf-8",
+    )
+    assert scan_test_slop(tmp_path, strict=True) == ()
+
+    (tests_dir / "test_real.py").write_text(
+        "class FakeFirstParty:\n    pass\n",
+        encoding="utf-8",
+    )
+    undeclared_findings = scan_test_slop(tmp_path, strict=True)
+    assert len(undeclared_findings) == 1
+    assert undeclared_findings[0].rule_id == "TEST-SLOP-3"
+
+    (tests_dir / "test_real.py").write_text(
+        "def test_ok() -> None:\n    assert 1 == 1\n",
+        encoding="utf-8",
+    )
+    (tests_dir / "fakes.py").write_text(
+        "from unittest.mock import MagicMock\n\nclass FakeCupy:\n    m = MagicMock()\n",
+        encoding="utf-8",
+    )
+    mock_findings = scan_test_slop(tmp_path, strict=True)
+    assert any(item.rule_id == "TEST-SLOP-2" for item in mock_findings)
