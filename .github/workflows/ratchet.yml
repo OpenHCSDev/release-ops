@@ -172,6 +172,23 @@ jobs:
               root_args+=(--source-root "$root")
             fi
           done
+          if [[ -f pyproject.toml && ! -d external ]]; then
+            fp_venv="$RUNNER_TEMP/r1-fp-venv"
+            uv venv --python 3.12 "$fp_venv"
+            uv run --no-project --python 3.12 --with "$spec" python - "$fp_venv/bin/python" << 'FP_EOF'
+          import subprocess, sys
+          from pathlib import Path
+          from release_ops.audit.first_party_deps import first_party_main_override_lines
+          reqs = [
+              line.split("@", 1)[1].strip()
+              for line in first_party_main_override_lines(Path("pyproject.toml"))
+              if "@" in line and not line.startswith("textual-nominal")
+          ]
+          if reqs:
+              subprocess.run(["uv", "pip", "install", "--python", sys.argv[1], "--no-deps", *reqs], check=True)
+          FP_EOF
+            export VIRTUAL_ENV="$fp_venv"
+          fi
           uv run --no-project --python 3.12 \
             --with "$spec" --with "$nra_spec" \
             release-ops check-r1 \

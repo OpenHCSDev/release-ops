@@ -78,11 +78,27 @@ jobs:
               subprocess.run(["uv", "sync", "--python", rt_py, "--no-dev", "--no-editable", *extra_flags], env=env, check=True)
               subprocess.run(["uv", "pip", "install", "--python", rt_py, "PySide6", "pyqt-reactive", "certifi"], check=True)
           else:
-              from release_ops.audit.first_party_deps import first_party_main_override_lines
+              import tomllib
+              from release_ops.audit.first_party_deps import collect_declared_first_party_requirements, first_party_main_override_lines
+              py_doc = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
+              android_cfg = py_doc.get("tool", {}).get("release-ops", {}).get("android", {})
+              is_formgen_thin = bool(android_cfg.get("remote_studio") or android_cfg.get("formgen_config"))
+              ov_lines = [
+                  line for line in first_party_main_override_lines(Path("pyproject.toml"))
+                  if not line.startswith("textual-nominal")
+              ]
               ov_file = Path(rt).parent / "first-party-main.txt"
-              ov_file.write_text("\n".join(first_party_main_override_lines(Path("pyproject.toml"))) + "\n", encoding="utf-8")
+              ov_file.write_text("\n".join(ov_lines) + "\n", encoding="utf-8")
               pkg_spec = f".[{','.join(extras)}]" if extras else "."
-              subprocess.run(["uv", "pip", "install", "--python", rt_py, "--override", str(ov_file), "PySide6", "pyqt-reactive", "certifi", pkg_spec], check=True)
+              full_try = subprocess.run(["uv", "pip", "install", "--python", rt_py, "--override", str(ov_file), "PySide6", "pyqt-reactive", "certifi", pkg_spec])
+              if full_try.returncode != 0:
+                  if not is_formgen_thin:
+                      raise subprocess.CalledProcessError(full_try.returncode, full_try.args)
+                  fp_reqs = sorted({str(r.canonical_name) for r in collect_declared_first_party_requirements(Path("pyproject.toml")) if str(r.canonical_name) != "textual-nominal"})
+                  opt_map = py_doc.get("project", {}).get("optional-dependencies", {})
+                  extra_reqs = [dep for ex in extras for dep in opt_map.get(ex, [])]
+                  subprocess.run(["uv", "pip", "install", "--python", rt_py, "--override", str(ov_file), "PySide6", "pyqt-reactive", "formbridge", "objectstate", "zmqruntime", "python-introspect", "metaclass-registry", "pycodify", "certifi", *fp_reqs, *extra_reqs], check=True)
+                  subprocess.run(["uv", "pip", "install", "--python", rt_py, "--no-deps", "."], check=True)
           PYINSTALL
 
       - name: Verify isolated -S -B -O1 Android bundle closure and lazy-import graph
