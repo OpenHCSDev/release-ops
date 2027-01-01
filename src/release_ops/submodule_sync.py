@@ -3,9 +3,7 @@
 from __future__ import annotations
 
 import ast
-import re
 import subprocess
-import tomllib
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
@@ -24,6 +22,7 @@ from release_ops.pypi import (
     discover_local_projects,
     read_project_metadata,
     read_release_candidate,
+    unpin_project_requirements,
     validate_local_floors,
     wait_for_release,
 )
@@ -31,7 +30,6 @@ from release_ops.versioning import VERSION_ASSIGNMENT_RE, discover_project_ident
 
 PUBLISHED_INPUT_PATHS = ("pyproject.toml", "src")
 PYTHON_RELEASE_PROBES = ("3.10.0", "3.11.0", "3.12.0", "3.13.0", "3.14.0")
-QUOTED_LITERAL_PATTERN = re.compile(r"""(?P<quote>["'])(?P<value>[^"\\\n]+)(?P=quote)""")
 
 
 def _run_git(repo_path: Path, *arguments: str) -> str:
@@ -154,99 +152,6 @@ def _refresh_tracked_uv_lock_if_present(repo_path: Path) -> None:
 
 def next_patch_version(version: Version) -> Version:
     return Version(f"{version.major}.{version.minor}.{version.micro + 1}")
-
-
-def rewrite_requirement_floor(
-    declared_requirement: str,
-    target_versions: Mapping[NormalizedName, Version],
-    *,
-    tighten_existing_compatible: bool,
-) -> str:
-    """Rewrite a first-party requirement to an open ``>=target_version`` floor without upper caps."""
-    requirement = Requirement(declared_requirement)
-    dep_key = canonicalize_name(requirement.name)
-    if dep_key not in target_versions:
-        return declared_requirement
-    target_version = target_versions[dep_key]
-
-    candidate = ReleaseCandidate(
-        name=requirement.name,
-        version=target_version,
-        dependencies=(),
-        path=Path("pyproject.toml"),
-    )
-    compatibility = CandidateRequirementCompatibility(requirement, candidate)
-    has_single_open_floor = tuple(spec.operator for spec in requirement.specifier) == (">=",)
-    if has_single_open_floor:
-        if tighten_existing_compatible:
-            if compatibility.accepts_candidate and compatibility.requires_candidate_floor:
-                return declared_requirement
-        elif compatibility.accepts_candidate:
-            return declared_requirement
-
-    extras = f"[{','.join(sorted(requirement.extras))}]" if requirement.extras else ""
-    marker = f"; {requirement.marker}" if requirement.marker else ""
-    return f"{requirement.name}{extras}>={target_version}{marker}"
-
-
-def _replace_quoted_literal(text: str, old_value: str, new_value: str, path: Path) -> str:
-    for quote in ('"', "'"):
-        old_token = f"{quote}{old_value}{quote}"
-        if old_token in text:
-            return text.replace(old_token, f"{quote}{new_value}{quote}", 1)
-    raise RuntimeError(f"Could not locate quoted requirement {old_value!r} in {path}")
-
-
-def _iter_declared_requirement_literals(
-    text: str,
-    own_name: NormalizedName,
-    target_versions: Mapping[NormalizedName, Version],
-) -> tuple[str, ...]:
-    literals: list[str] = []
-    for match in QUOTED_LITERAL_PATTERN.finditer(text):
-        candidate_literal = match.group("value")
-        try:
-            parsed_req = Requirement(candidate_literal)
-        except ValueError:
-            continue
-        req_name = canonicalize_name(parsed_req.name)
-        if req_name == own_name or req_name not in target_versions:
-            continue
-        if parsed_req.specifier or parsed_req.extras:
-            literals.append(candidate_literal)
-    return tuple(dict.fromkeys(literals))
-
-
-def raise_first_party_floors(
-    pyproject_path: Path,
-    target_versions: Mapping[NormalizedName, Version],
-    *,
-    tighten_existing_compatible: bool,
-) -> bool:
-    """Update PEP 621 and build-system first-party dependency floors in place."""
-    text = pyproject_path.read_text(encoding="utf-8")
-    own_name = read_project_metadata(pyproject_path).canonical_name
-    updated_text = text
-
-    for entry in _iter_declared_requirement_literals(text, own_name, target_versions):
-        rewritten = rewrite_requirement_floor(
-            entry,
-            target_versions,
-            tighten_existing_compatible=tighten_existing_compatible,
-        )
-        if rewritten != entry:
-            updated_text = _replace_quoted_literal(
-                updated_text,
-                entry,
-                rewritten,
-                pyproject_path,
-            )
-
-    if updated_text == text:
-        return False
-    tomllib.loads(updated_text)
-    pyproject_path.write_text(updated_text, encoding="utf-8")
-    return True
 
 
 def _sync_companion_dunder_file(path: Path, new_version: Version) -> bool:
@@ -455,11 +360,7 @@ class UntaggedDeclaredVersionDisposition(_TagPublishingDisposition):
         upstream_versions: Mapping[NormalizedName, Version],
     ) -> bool:
         del target_version
-        return raise_first_party_floors(
-            pyproject_path,
-            upstream_versions,
-            tighten_existing_compatible=True,
-        )
+        return unpin_project_requirements(pyproject_path, tuple(upstream_versions))
 
 
 @dataclass(frozen=True)
@@ -479,11 +380,7 @@ class PatchBumpDisposition(_TagPublishingDisposition):
         target_version: Version,
         upstream_versions: Mapping[NormalizedName, Version],
     ) -> bool:
-        floors_changed = raise_first_party_floors(
-            pyproject_path,
-            upstream_versions,
-            tighten_existing_compatible=True,
-        )
+        floors_changed = unpin_project_requirements(pyproject_path, tuple(upstream_versions))
         touched = write_package_version(pyproject_path, target_version)
         return floors_changed or bool(touched)
 
@@ -703,11 +600,7 @@ def execute_topological_releases(
         resolved_versions[step.canonical_name] = step.planned_version
         completed.append(step.with_origin_main_sha(release_sha))
 
-    raise_first_party_floors(
-        repo_root / "pyproject.toml",
-        resolved_versions,
-        tighten_existing_compatible=True,
-    )
+    unpin_project_requirements(repo_root / "pyproject.toml", tuple(resolved_versions))
     if not selected_names:
         validation_errors = validate_local_floors(repo_root, require_external=True)
         if validation_errors:

@@ -24,6 +24,9 @@ from release_ops.android import (
 )
 from release_ops.audit.action_pinning import check_repository_workflows
 from release_ops.audit.first_party_deps import (
+    FIRST_PARTY_REPOSITORIES,
+    collect_declared_first_party_requirements,
+    probe_upstream_first_party_status,
     build_release_distributions,
     check_first_party_dependencies,
     dispatch_downstream_first_party_sync,
@@ -322,7 +325,17 @@ def _cmd_list_local_projects(args: argparse.Namespace) -> int:
 
 def _cmd_pin_deps_resolve(args: argparse.Namespace) -> int:
     pyproject_path: Path = args.pyproject.resolve()
-    json.dump(release_project_resolve(pyproject_path), sys.stdout, indent=2, sort_keys=True)
+    pins = release_project_resolve(pyproject_path)
+    if pins and pyproject_path.is_file():
+        for req in collect_declared_first_party_requirements(pyproject_path):
+            pkg_str = str(req.canonical_name)
+            if pkg_str not in pins and req.is_published_floor_target:
+                status = probe_upstream_first_party_status(
+                    req.canonical_name,
+                    FIRST_PARTY_REPOSITORIES[req.canonical_name],
+                )
+                pins[pkg_str] = str(status.require_synced_version(pkg_str))
+    json.dump(pins, sys.stdout, indent=2, sort_keys=True)
     sys.stdout.write("\n")
     return 0
 

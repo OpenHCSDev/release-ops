@@ -16,7 +16,6 @@ from release_ops.submodule_sync import (
     UntaggedDeclaredVersionDisposition,
     execute_topological_releases,
     plan_origin_main_sync,
-    rewrite_requirement_floor,
     topological_candidates,
     validate_requires_python_compatibility,
     write_package_version,
@@ -96,27 +95,6 @@ def test_topological_candidates_orders_dependencies_before_dependents() -> None:
     )
     ordered = topological_candidates((top, mid, leaf))
     assert [item.name for item in ordered] == ["alpha", "beta", "gamma"]
-
-
-def test_rewrite_requirement_floor_preserves_extras_caps_and_markers() -> None:
-    targets = {
-        canonicalize_name("arraybridge"): Version("0.5.3"),
-        canonicalize_name("arraypipe"): Version("0.50.15"),
-    }
-    assert (
-        rewrite_requirement_floor(
-            "arraybridge>=0.5.0,<0.6",
-            targets,
-            tighten_existing_compatible=True,
-        )
-        == "arraybridge>=0.5.3"
-    )
-    rewritten = rewrite_requirement_floor(
-        "arraypipe[mcp,qt]>=0.50.14; python_version >= '3.12'",
-        targets,
-        tighten_existing_compatible=True,
-    )
-    assert rewritten == 'arraypipe[mcp,qt]>=0.50.15; python_version >= "3.12"'
 
 
 def test_plan_and_execute_topological_releases_end_to_end(tmp_path: Path) -> None:

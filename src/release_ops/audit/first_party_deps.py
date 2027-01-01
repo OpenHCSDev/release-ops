@@ -112,6 +112,14 @@ class DeclaredFirstPartyRequirement:
     def canonical_name(self) -> NormalizedName:
         return canonicalize_name(self.requirement.name)
 
+    @property
+    def is_published_floor_target(self) -> bool:
+        return (
+            not self.requirement.url
+            and not self.section.startswith("dependency-groups.")
+            and self.section != "tool.uv.override-dependencies"
+        )
+
     def _formatted_marker(self) -> str:
         req = self.requirement
         if ";" in self.raw:
@@ -593,9 +601,7 @@ def stamp_first_party_release_floors(
     changes: list[str] = []
 
     for req in declared_reqs:
-        if req.section.startswith("dependency-groups.") or req.section == "tool.uv.override-dependencies":
-            continue
-        if req.requirement.url:
+        if not req.is_published_floor_target:
             continue
         candidate_literal = req.raw
         rewritten = req.format_open_floor(target_versions[req.canonical_name])
@@ -719,9 +725,7 @@ def ensure_upstream_first_party_released(
     )
     verified: dict[NormalizedName, Version] = {}
     for req in declared_reqs:
-        if req.section.startswith("dependency-groups.") or req.section == "tool.uv.override-dependencies":
-            continue
-        if req.requirement.url:
+        if not req.is_published_floor_target:
             continue
         pkg = req.canonical_name
         if pkg in verified:
