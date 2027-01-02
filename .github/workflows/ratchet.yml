@@ -98,14 +98,11 @@ jobs:
           done
           if [[ "${#active_roots[@]}" -gt 0 ]]; then
             if [[ -f pyproject.toml ]]; then
-              uv venv --python "$(command -v python)" "$GITHUB_WORKSPACE/.venv"
               mapfile -t local_projects < <(release-ops list-local-projects)
-              install_targets=()
-              if [[ "${#local_projects[@]}" -gt 0 ]]; then
-                install_targets+=("${local_projects[@]}")
+              if [[ "${#local_projects[@]}" -eq 0 ]]; then
+                uv venv --python "$(command -v python)" "$GITHUB_WORKSPACE/.venv"
+                uv pip install --python "$GITHUB_WORKSPACE/.venv/bin/python" "."
               fi
-              install_targets+=(".")
-              uv pip install --python "$GITHUB_WORKSPACE/.venv/bin/python" "${install_targets[@]}"
             fi
             nra_src="$RUNNER_TEMP/nra-src"
             nra_rt="$RUNNER_TEMP/nra-rt"
